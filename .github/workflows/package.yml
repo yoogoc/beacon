@@ -325,6 +325,7 @@ jobs:
           python scripts/release.py deb-config --target "$PACKAGE_TARGET" --output target/release-deb.json
           DEB_CONFIG=$(cat target/release-deb.json)
           cargo packager --config "$DEB_CONFIG" --formats deb
+          bash scripts/prepare-appimage-launcher.sh "${PACKAGE_TARGET%%-*}"
           cargo packager -p beacon --release --target "$PACKAGE_TARGET" --formats appimage
 
       - name: Archive and sign macOS update packages

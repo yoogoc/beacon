@@ -9,6 +9,7 @@ cargo install cargo-packager --locked
 
 cargo build --release -p beacon
 cargo packager -p beacon --release --formats app,dmg   # macOS
+bash scripts/prepare-appimage-launcher.sh              # Linux
 cargo packager -p beacon --release --formats deb,appimage
 cargo packager -p beacon --release --formats nsis      # Windows
 ```
