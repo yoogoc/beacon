@@ -6,6 +6,10 @@
 //! each other, and dropping one stops all of its work -- which is what makes
 //! switching contexts safe rather than a slow leak.
 
+mod startup;
+#[cfg(test)]
+mod startup_tests;
+
 use futures::{StreamExt, stream};
 use std::sync::{
     Arc, Mutex,
@@ -225,10 +229,12 @@ impl ClusterSession {
         // Connecting has to mean something. Without this the first failure
         // surfaces as an empty table, attributed to the resource kind rather
         // than to the credentials or the network.
-        let version = client
-            .apiserver_version()
-            .await
-            .map_err(|error| Error::connect(&id, &error))?;
+        let version = startup::read(&id, "version", || client.apiserver_version()).await?;
+
+        // Part of connecting, not of opening the first view: a window that
+        // cannot say what the cluster contains is not connected in any sense
+        // the user cares about.
+        let discovery = startup::read(&id, "discovery", || Discovery::load(&client)).await?;
 
         tracing::info!(
             context = %id,
@@ -236,13 +242,6 @@ impl ClusterSession {
             version = %version.git_version,
             "connected"
         );
-
-        // Part of connecting, not of opening the first view: a window that
-        // cannot say what the cluster contains is not connected in any sense
-        // the user cares about.
-        let discovery = Discovery::load(&client)
-            .await
-            .map_err(|error| Error::connect(&id, &error))?;
 
         let health = Arc::new(HealthState::new(Health::Connected));
         let runtime = tokio::runtime::Handle::current();

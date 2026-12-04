@@ -2924,6 +2924,24 @@ impl BeaconApp {
                     )),
             )
             .when_some(
+                tab.filter(|_| matches!(state, Some((_, TabState::Failed(_))))),
+                |body, tab_id| {
+                    body.child(
+                        Button::new("retry-cluster-connection")
+                            .outline()
+                            .small()
+                            .label(crate::i18n::text("Retry connection"))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if let Some(index) = view.index_of(tab_id)
+                                    && matches!(view.tabs[index].state, TabState::Failed(_))
+                                {
+                                    view.connect(index, window, cx);
+                                }
+                            })),
+                    )
+                },
+            )
+            .when_some(
                 state.and_then(|(id, state)| {
                     matches!(state, TabState::Connecting).then(|| id.clone())
                 }),

@@ -20,6 +20,42 @@ fn tab(id: u64, kind: &str) -> Tab {
 }
 
 #[::core::prelude::v1::test]
+fn retry_from_a_failed_tab_reuses_an_available_session() {
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    let (_fixture, session) = support::fixture(cx, "retry-tab-fixture", vec![]);
+    let (window, app) = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            window.set_view_retention(false);
+            cx.new(|cx| {
+                let mut app = BeaconApp::new(window, cx);
+                app.open(session.id().clone(), window, cx);
+                app
+            })
+        })
+        .unwrap()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("retry-cluster-connection").visible());
+        let tab_id = app.read(cx).tabs[0].id;
+        // A different window can finish connecting before this click arrives.
+        app.read(cx).connections.clone().update(cx, |state, _| {
+            state.sessions.insert(session.id().clone(), session.clone());
+        });
+        window.click("retry-cluster-connection", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("retry-cluster-connection").is_none());
+        let app = app.read(cx);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].id, tab_id);
+        assert!(matches!(app.tabs[0].state, TabState::Connected(_)));
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
 fn tab_titles_preserve_the_destination_through_connection_states() {
     let cx = &mut support::context();
     let directory = tempfile::tempdir().unwrap();
