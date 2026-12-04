@@ -156,7 +156,7 @@ fn container_cards_fit_a_narrow_pane_in_both_layouts_and_languages() {
         crate::i18n::Language::SimplifiedChinese,
     ] {
         for layout in [ContainerLayout::Workbench, ContainerLayout::Grouped] {
-            for width in [360., 680.] {
+            for width in [360., 438., 680.] {
                 cx.simulate_window_resize(window, size(px(width), px(1800.)));
                 cx.update_window(window, |_, window, cx| {
                     crate::i18n::apply(language, cx);
@@ -172,12 +172,33 @@ fn container_cards_fit_a_narrow_pane_in_both_layouts_and_languages() {
                     );
                     assert!(card.bounds().left() >= px(0.));
                     if layout == ContainerLayout::Workbench {
+                        let panel = window
+                            .within("container:main")
+                            .find("container-workbench-panel")
+                            .bounds();
+                        let first = window
+                            .within("container:main")
+                            .find(Category::Ports.id())
+                            .bounds();
                         for category in Category::ALL {
-                            let button = window.within("container:main").find(category.id());
-                            assert!(button.visible());
-                            assert!(button.bounds().right() <= window.bounds().size.width);
+                            let tab = window.within("container:main").find(category.id());
+                            assert_eq!(tab.role(), Some(Role::Tab));
+                            assert!(tab.visible());
+                            assert_eq!(tab.bounds().top(), first.top());
+                            assert!(
+                                tab.bounds().right() <= panel.right(),
+                                "{language:?} at {width}: {category:?} {:?}, panel {panel:?}",
+                                tab.bounds()
+                            );
                             window.within("container:main").click(category.id(), cx);
                             window.render_frame(cx);
+                            assert_eq!(
+                                window
+                                    .within("container:main")
+                                    .find("container-workbench-panel")
+                                    .label(),
+                                Some(crate::i18n::text(category.label()).as_ref())
+                            );
                         }
                     }
                 })

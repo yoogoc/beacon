@@ -106,7 +106,7 @@ impl DetailTab {
             Self::Metrics => "Metrics",
             Self::Related => "Related",
             Self::UsedBy => "Used by",
-            Self::Configuration => "Configuration",
+            Self::Configuration => "Config",
             Self::History => "History",
             Self::Network => "Network",
             Self::Yaml => "YAML",

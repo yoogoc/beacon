@@ -36,6 +36,18 @@
     "en": "Ports & resources",
     "zh-CN": "端口与资源"
   },
+  "containers.tab_probes": {
+    "en": "Probes",
+    "zh-CN": "探针"
+  },
+  "containers.tab_env_vars": {
+    "en": "Env",
+    "zh-CN": "环境变量"
+  },
+  "containers.tab_mounts": {
+    "en": "Mounts",
+    "zh-CN": "挂载"
+  },
   "containers.health": {
     "en": "Health checks",
     "zh-CN": "健康检查"

@@ -20,6 +20,16 @@ impl Category {
             Self::Mounts => "Volume mounts",
         }
     }
+
+    pub(super) fn tab_label(self) -> &'static str {
+        match self {
+            Self::Ports => self.label(),
+            Self::Health => "Probes",
+            Self::Environment => "Env",
+            Self::Mounts => "Mounts",
+        }
+    }
+
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Ports => "container-tab-ports",

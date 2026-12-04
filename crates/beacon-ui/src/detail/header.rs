@@ -517,34 +517,29 @@ impl DetailView {
                     .popup(menu),
                 None => menu,
             });
-        v_flex()
-            .w_full()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(row)
-            .child(
-                TabBar::new("detail-tabs")
-                    .segmented()
-                    .w_full()
-                    .small()
-                    .selected_index(
-                        self.tabs
-                            .iter()
-                            .position(|tab| *tab == self.tab)
-                            .unwrap_or(0),
-                    )
-                    .children(
-                        self.tabs
-                            .iter()
-                            .map(|tab| Tab::new().child(crate::i18n::text(tab.label())))
-                            .collect::<Vec<_>>(),
-                    )
-                    .on_click(cx.listener(|view, index: &usize, window, cx| {
-                        if let Some(tab) = view.tabs.get(*index).copied() {
-                            view.select(tab, window, cx);
-                        }
-                    })),
-            )
+        v_flex().w_full().flex_shrink_0().child(row).child(
+            TabBar::new("detail-tabs")
+                .underline()
+                .w_full()
+                .px_3()
+                .small()
+                .menu(true)
+                .selected_index(
+                    self.tabs
+                        .iter()
+                        .position(|tab| *tab == self.tab)
+                        .unwrap_or(0),
+                )
+                .children(
+                    self.tabs
+                        .iter()
+                        .map(|tab| Tab::new().label(crate::i18n::text(tab.label()))),
+                )
+                .on_click(cx.listener(|view, index: &usize, window, cx| {
+                    if let Some(tab) = view.tabs.get(*index).copied() {
+                        view.select(tab, window, cx);
+                    }
+                })),
+        )
     }
 }

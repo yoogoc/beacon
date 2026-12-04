@@ -220,44 +220,16 @@ impl DetailView {
                             .get(&key)
                             .copied()
                             .unwrap_or_default();
-                        body = body
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .p_1()
-                                    .rounded_md()
-                                    .bg(cx.theme().muted.opacity(0.5))
-                                    .children(Category::ALL.into_iter().map(|category| {
-                                        let key = key.clone();
-                                        Button::new(category.id())
-                                            .ghost()
-                                            .small()
-                                            .flex_1()
-                                            .flex_basis(px(110.))
-                                            .min_w_0()
-                                            .selected(tab == category)
-                                            .label(crate::i18n::text(category.label()))
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.container_browser
-                                                    .tabs
-                                                    .insert(key.clone(), category);
-                                                cx.notify();
-                                            }))
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("container-workbench-panel")
-                                    .test_support()
-                                    .aria_label(crate::i18n::text(tab.label()))
-                                    .w_full()
-                                    .min_w_0()
-                                    .pt_3()
-                                    .child(self.container_category(container, tab, &key, cx)),
-                            );
+                        body = body.child(self.container_tabs(&key, tab, cx)).child(
+                            div()
+                                .id("container-workbench-panel")
+                                .test_support()
+                                .aria_label(crate::i18n::text(tab.label()))
+                                .w_full()
+                                .min_w_0()
+                                .pt_2()
+                                .child(self.container_category(container, tab, &key, cx)),
+                        );
                     }
                     crate::settings::ContainerLayout::Grouped => {
                         body = body
@@ -307,6 +279,52 @@ impl DetailView {
                 this.child(body)
             })
             .into_any_element()
+    }
+
+    fn container_tabs(
+        &self,
+        key: &str,
+        active: Category,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        gpui_kit::base::Tabs::new("container-tabs")
+            .flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .overflow_x_scroll()
+            .children(Category::ALL.into_iter().map(|category| {
+                let key = key.to_owned();
+                let selected = category == active;
+                gpui_kit::base::Button::new(category.id())
+                    .role(Role::Tab)
+                    .aria_selected(selected)
+                    .accessibility_label(crate::i18n::text(category.label()))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .h_6()
+                    .px_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().transparent)
+                    .focus_visible(|tab| tab.border_color(cx.theme().ring))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .cursor_pointer()
+                    .when(selected, |tab| {
+                        tab.bg(cx.theme().primary.opacity(0.10))
+                            .text_color(cx.theme().primary)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |tab| {
+                        tab.hover(|tab| tab.bg(cx.theme().muted).text_color(cx.theme().foreground))
+                    })
+                    .child(crate::i18n::text(category.tab_label()))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.container_browser.tabs.insert(key.clone(), category);
+                        cx.notify();
+                    }))
+            }))
     }
 
     fn toggle_container_section(&mut self, key: &str, cx: &mut Context<Self>) {
