@@ -444,6 +444,7 @@ pub struct BeaconApp {
     /// The *watches* belong to the views, so closing a tab stops what it was
     /// watching.
     connections: Entity<Connections>,
+    cancel_confirmation: Option<CancelConfirmation>,
     cluster_exports: BTreeSet<ClusterId>,
 
     tabs: Vec<Tab>,
@@ -456,6 +457,12 @@ pub struct BeaconApp {
     activity_refresh: Option<Task<()>>,
     quit_prompt_open: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+struct CancelConfirmation {
+    cluster: ClusterId,
+    attempt: u64,
+    focus: WeakFocusHandle,
 }
 
 impl BeaconApp {
@@ -573,6 +580,7 @@ impl BeaconApp {
             closed_sources: BTreeSet::new(),
             preferences,
             connections,
+            cancel_confirmation: None,
             cluster_exports: BTreeSet::new(),
             tabs: Vec::new(),
             active: 0,
@@ -817,13 +825,17 @@ impl BeaconApp {
         self.sync_connection(cluster, window, cx);
     }
 
-    fn reconnect(&mut self, cluster: ClusterId, window: &mut Window, cx: &mut Context<Self>) {
-        self.disconnect(&cluster, window, cx);
-        let options = self.preferences.connection(&cluster);
+    fn resume_connection(&self, cluster: &ClusterId, cx: &mut Context<Self>) {
+        let options = self.preferences.connection(cluster);
         self.connections.update(cx, |state, cx| {
-            state.disconnected.remove(&cluster);
+            state.disconnected.remove(cluster);
             state.connect(cluster.clone(), options, cx);
         });
+    }
+
+    fn reconnect(&mut self, cluster: ClusterId, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect(&cluster, window, cx);
+        self.resume_connection(&cluster, cx);
         if !self.tabs.iter().any(|tab| tab.cluster == cluster)
             && !cx
                 .global::<WorkspaceWindows>()
@@ -851,6 +863,54 @@ impl BeaconApp {
         self.sync_connection(&cluster, window, cx);
     }
 
+    fn confirm_cancel_connection(
+        &mut self,
+        cluster: &ClusterId,
+        attempt: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let connections = self.connections.clone();
+        if connections.read(cx).pending_attempt(cluster) != Some(attempt)
+            || window.has_active_dialog(cx)
+        {
+            return;
+        }
+        let name = self.cluster_display_name(cluster);
+        let target = cluster.clone();
+        let view = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let connections = connections.clone();
+            let cluster = target.clone();
+            let view = view.clone();
+            dialog
+                .title(crate::i18n::message(
+                    "common.cancel_connection_prompt",
+                    &[("cluster", name.clone())],
+                ))
+                .width(px(380.))
+                .confirm()
+                .cancel_text(crate::i18n::text("Keep connecting"))
+                .ok_text(crate::i18n::text("Cancel connection"))
+                .on_close(move |_, _, cx| {
+                    let _ = view.update(cx, |view, _| view.cancel_confirmation = None);
+                })
+                .on_ok(move |_, _, cx| {
+                    connections.update(cx, |state, cx| {
+                        if state.pending_attempt(&cluster) == Some(attempt) {
+                            state.disconnect(&cluster, cx);
+                        }
+                    });
+                    true
+                })
+        });
+        self.cancel_confirmation = window.focused(cx).map(|focus| CancelConfirmation {
+            cluster: cluster.clone(),
+            attempt,
+            focus: focus.downgrade(),
+        });
+    }
+
     /// Broadcast connection changes across all windows; rebuild only after a
     /// session replacement. Moving a tab does not use this path.
     fn sync_connection(
@@ -864,6 +924,18 @@ impl BeaconApp {
         let disconnected = state.disconnected.contains(cluster);
         let error = state.errors.get(cluster).cloned();
         let connecting = state.connecting(cluster);
+        if let Some(prompt) = &self.cancel_confirmation
+            && &prompt.cluster == cluster
+            && state.pending_attempt(cluster) != Some(prompt.attempt)
+        {
+            // Only dismiss our own dialog, even if another modal opened above it.
+            if let Some(focus) = prompt.focus.upgrade()
+                && (focus.is_focused(window) || focus.contains_focused(window, cx))
+            {
+                window.close_dialog(cx);
+            }
+            self.cancel_confirmation = None;
+        }
         if session.is_none()
             && !connecting
             && !crate::sources::store(cx)
@@ -948,7 +1020,9 @@ impl BeaconApp {
             self.activity_open = None;
             self.activity_refresh = None;
             self.palette_open = false;
-            self.focus.focus(window, cx);
+            if self.cancel_confirmation.is_none() {
+                self.focus.focus(window, cx);
+            }
         }
         cx.notify();
     }
@@ -2827,6 +2901,47 @@ impl BeaconApp {
             )
     }
 
+    fn connection_button(&self, tab: &Tab, cx: &mut Context<Self>) -> Option<Button> {
+        let label = |key| {
+            crate::i18n::message(key, &[("cluster", self.cluster_display_name(&tab.cluster))])
+        };
+        let button = match tab.state {
+            TabState::Disconnected => {
+                let tab_id = tab.id;
+                Button::new("reconnect-cluster-connection")
+                    .icon(IconName::RefreshCw)
+                    .label(label("common.reconnect_cluster"))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(index) = view.index_of(tab_id)
+                            && matches!(view.tabs[index].state, TabState::Disconnected)
+                        {
+                            let cluster = view.tabs[index].cluster.clone();
+                            view.resume_connection(&cluster, cx);
+                            view.sync_connection(&cluster, window, cx);
+                        }
+                    }))
+            }
+            TabState::Connecting => {
+                let cluster = tab.cluster.clone();
+                let attempt = self.connections.read(cx).pending_attempt(&cluster);
+                let label = label("status.connecting_cluster");
+                let action = crate::i18n::text("Cancel connection");
+                Button::new("cancel-cluster-connection")
+                    .accessibility_label(format!("{label} · {action}"))
+                    .tooltip(action)
+                    .child(Spinner::new().small())
+                    .child(div().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(attempt) = attempt {
+                            view.confirm_cancel_connection(&cluster, attempt, window, cx);
+                        }
+                    }))
+            }
+            _ => return None,
+        };
+        Some(button.outline().max_w_full())
+    }
+
     fn render_body(&self, tab: Option<u64>, cx: &mut Context<Self>) -> AnyElement {
         let index = tab.and_then(|id| self.index_of(id));
         if let Some(view) = index.and_then(|index| self.view(index)) {
@@ -2838,21 +2953,13 @@ impl BeaconApp {
         {
             return files.clone().into_any_element();
         }
-        let state = index
-            .and_then(|index| self.tabs.get(index))
-            .map(|tab| (&tab.cluster, &tab.state));
-
+        let current = index.and_then(|index| self.tabs.get(index));
+        let body = v_flex().size_full().items_center().justify_center().p_8();
+        if let Some(button) = current.and_then(|tab| self.connection_button(tab, cx)) {
+            return body.child(button).into_any_element();
+        }
+        let state = current.map(|tab| (&tab.cluster, &tab.state));
         let (tone, headline, detail) = match (state, &self.contexts) {
-            (Some((id, TabState::Disconnected)), _) => (
-                Tone::Unknown,
-                crate::i18n::message("status.disconnected_cluster", &[("cluster", self.cluster_display_name(id))]).to_string(),
-                "Right-click the cluster in the sidebar and choose Reconnect.".to_string(),
-            ),
-            (Some((id, TabState::Connecting)), _) => (
-                Tone::Progressing,
-                crate::i18n::message("status.connecting_cluster", &[("cluster", self.cluster_display_name(id))]).to_string(),
-                "Authenticating and reaching the API server.".to_string(),
-            ),
             (Some((id, TabState::Failed(diagnosis))), _) => (
                 Tone::Critical,
                 crate::i18n::message("status.connect_cluster_failed", &[("cluster", self.cluster_display_name(id))]).to_string(),
@@ -2880,12 +2987,7 @@ impl BeaconApp {
             ),
         };
 
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_8()
+        body.gap_3()
             .child(
                 h_flex()
                     .px_3()
@@ -2896,9 +2998,6 @@ impl BeaconApp {
                     .bg(cx.theme().tone_surface(tone))
                     .text_color(cx.theme().tone(tone))
                     .text_sm()
-                    // Connecting can take a few seconds against a cloud API
-                    // server, and a static line cannot say whether it is still
-                    // trying or has quietly given up.
                     .when(tone == Tone::Progressing, |this| {
                         this.child(Spinner::new().small().color(cx.theme().tone(tone)))
                     })
@@ -2936,26 +3035,6 @@ impl BeaconApp {
                                     && matches!(view.tabs[index].state, TabState::Failed(_))
                                 {
                                     view.connect(index, window, cx);
-                                }
-                            })),
-                    )
-                },
-            )
-            .when_some(
-                state.and_then(|(id, state)| {
-                    matches!(state, TabState::Connecting).then(|| id.clone())
-                }),
-                |body, cluster| {
-                    body.child(
-                        Button::new("cancel-cluster-connection")
-                            .outline()
-                            .small()
-                            .label(crate::i18n::text("Cancel connection"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                // A queued click must not disconnect a session
-                                // that finished connecting in the meantime.
-                                if view.connections.read(cx).connecting(&cluster) {
-                                    view.disconnect(&cluster, window, cx);
                                 }
                             })),
                     )

@@ -56,6 +56,92 @@ fn retry_from_a_failed_tab_reuses_an_available_session() {
 }
 
 #[::core::prelude::v1::test]
+fn a_disconnected_tab_reconnects_in_place_and_only_cancels_after_confirmation() {
+    use beacon_kube::sources::ConnectionConfig;
+    use serde_json::json;
+
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    // Leave discovery pending until the UI cancels it.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cluster = ClusterId::new("preview");
+    let config = serde_json::from_value(json!({
+        "clusters": [{"name":"preview","cluster":{"server":format!("http://{}", server.local_addr().unwrap())}}],
+        "contexts": [{"name":"preview","context":{"cluster":"preview","user":"demo"}}],
+        "users": [{"name":"demo","user":{}}]
+    })).unwrap();
+    let (window, app) = cx.update(|cx| {
+        crate::sources::store(cx).update(cx, |sources, _| {
+            Arc::make_mut(&mut sources.catalog).targets.insert(
+                cluster.clone(),
+                ConnectionConfig {
+                    config: Arc::new(config),
+                    context: "preview".into(),
+                },
+            );
+        });
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            window.set_view_retention(false);
+            cx.new(|cx| {
+                let mut app = BeaconApp::new(window, cx);
+                app.disconnect(&cluster, window, cx);
+                app.open(cluster.clone(), window, cx);
+                app
+            })
+        })
+        .unwrap()
+    });
+    let tab_id = app.read_with(cx, |app, _| app.tabs[0].id);
+    let reconnect = "reconnect-cluster-connection";
+    let connecting = "cancel-cluster-connection";
+    let pending = |cx: &App| app.read(cx).connections.read(cx).pending_attempt(&cluster);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(reconnect).label(), Some("Reconnect to preview"));
+        window.click(reconnect, cx);
+        let attempt = pending(cx).unwrap();
+        window.click(connecting, cx);
+        assert_eq!(window.find("cancel").label(), Some("Keep connecting"));
+        assert_eq!(window.find("ok").label(), Some("Cancel connection"));
+        window.click("cancel", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(pending(cx), Some(attempt));
+
+        window.click(connecting, cx);
+        window.press("escape", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(pending(cx), Some(attempt));
+
+        window.click(connecting, cx);
+        app.update(cx, |app, cx| app.reconnect(cluster.clone(), window, cx));
+        assert_ne!(pending(cx).unwrap(), attempt);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(pending(cx).is_some());
+        crate::i18n::apply(crate::i18n::Language::SimplifiedChinese, cx);
+        window.click(connecting, cx);
+        assert_eq!(window.find("cancel").label(), Some("继续连接"));
+        assert_eq!(window.find("ok").label(), Some("取消连接"));
+        window.click("ok", cx);
+        assert!(!window.has_active_dialog(cx));
+        assert!(pending(cx).is_none());
+    })
+    .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(reconnect).label(), Some("重新连接 preview"));
+        assert_eq!(app.read(cx).tabs.len(), 1);
+        assert_eq!(app.read(cx).tabs[0].id, tab_id);
+        window.remove_window();
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
 fn tab_titles_preserve_the_destination_through_connection_states() {
     let cx = &mut support::context();
     let directory = tempfile::tempdir().unwrap();

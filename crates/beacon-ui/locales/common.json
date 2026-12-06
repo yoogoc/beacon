@@ -2536,13 +2536,13 @@
     "en": "Add a kubeconfig file, folder, or pasted YAML in Kubeconfig sources.",
     "zh-CN": "在 Kubeconfig 来源中添加文件、文件夹或粘贴 YAML。"
   },
-  "common.reconnect_help": {
-    "en": "Right-click the cluster in the sidebar and choose Reconnect.",
-    "zh-CN": "右键点击侧边栏中的集群，选择重新连接。"
+  "common.keep_connecting": {
+    "en": "Keep connecting",
+    "zh-CN": "继续连接"
   },
-  "common.authenticating": {
-    "en": "Authenticating and reaching the API server.",
-    "zh-CN": "正在认证并连接 API Server。"
+  "common.cancel_connection_prompt": {
+    "en": "Cancel connection to %{cluster}?",
+    "zh-CN": "取消连接 %{cluster}？"
   },
   "common.read_config_failed": {
     "en": "Could not read kubeconfig",
@@ -2556,9 +2556,9 @@
     "en": "Connecting to %{cluster}",
     "zh-CN": "正在连接 %{cluster}"
   },
-  "status.disconnected_cluster": {
-    "en": "Disconnected from %{cluster}",
-    "zh-CN": "已断开与 %{cluster} 的连接"
+  "common.reconnect_cluster": {
+    "en": "Reconnect to %{cluster}",
+    "zh-CN": "重新连接 %{cluster}"
   },
   "status.connect_cluster_failed": {
     "en": "Could not connect to %{cluster}",

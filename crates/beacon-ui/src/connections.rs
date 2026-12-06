@@ -19,8 +19,8 @@ pub(crate) struct Connections {
     pub sessions: HashMap<ClusterId, Arc<ClusterSession>>,
     pub disconnected: HashSet<ClusterId>,
     pub errors: HashMap<ClusterId, String>,
-    epochs: HashMap<ClusterId, u64>,
-    pending: HashMap<ClusterId, Task<()>>,
+    next_attempt: u64,
+    pending: HashMap<ClusterId, (u64, Task<()>)>,
 }
 impl EventEmitter<Changed> for Connections {}
 
@@ -29,8 +29,11 @@ impl Connections {
         self.pending.contains_key(id)
     }
 
+    pub fn pending_attempt(&self, id: &ClusterId) -> Option<u64> {
+        self.pending.get(id).map(|(attempt, _)| *attempt)
+    }
+
     pub fn disconnect(&mut self, id: &ClusterId, cx: &mut Context<Self>) {
-        *self.epochs.entry(id.clone()).or_default() += 1;
         self.pending.remove(id);
         self.errors.remove(id);
         self.disconnected.insert(id.clone());
@@ -63,7 +66,8 @@ impl Connections {
             return;
         };
         tracing::info!(context = %id, "connecting shared cluster session");
-        let epoch = *self.epochs.entry(id.clone()).or_default();
+        let attempt = self.next_attempt;
+        self.next_attempt += 1;
         let target = id.clone();
         let connecting = Bridge::global(cx).run_cancellable(async move {
             ClusterSession::connect_config(
@@ -78,9 +82,7 @@ impl Connections {
         let task = cx.spawn(async move |this, cx| {
             let result = connecting.result().await;
             let _ = this.update(cx, |state, cx| {
-                if state.epochs.get(&task_id) != Some(&epoch)
-                    || state.disconnected.contains(&task_id)
-                {
+                if state.pending_attempt(&task_id) != Some(attempt) {
                     return;
                 }
                 state.pending.remove(&task_id);
@@ -101,7 +103,7 @@ impl Connections {
                 cx.notify();
             });
         });
-        self.pending.insert(id.clone(), task);
+        self.pending.insert(id.clone(), (attempt, task));
         cx.emit(Changed(id));
         cx.notify();
     }
