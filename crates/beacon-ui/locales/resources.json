@@ -795,5 +795,25 @@
   "resources.unnamed_step": {
     "en": "Unnamed step",
     "zh-CN": "未命名步骤"
+  },
+  "resources.pod_labels": {
+    "en": "Pod labels",
+    "zh-CN": "Pod 标签"
+  },
+  "resources.select_pod_labels": {
+    "en": "Select Pod labels",
+    "zh-CN": "选择 Pod 标签"
+  },
+  "resources.search_pod_labels": {
+    "en": "Search Pod labels",
+    "zh-CN": "搜索 Pod 标签"
+  },
+  "resources.refresh_pod_labels": {
+    "en": "Refresh Pod labels",
+    "zh-CN": "刷新 Pod 标签"
+  },
+  "resources.select_labels_for_logs": {
+    "en": "Select Pod labels above to start streaming logs.",
+    "zh-CN": "选择上方的 Pod 标签即可查看实时日志。"
   }
 }

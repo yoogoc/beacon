@@ -1,4 +1,5 @@
 //! Live logs for every container in a selector, including new replicas.
+use crate::i18n::{Choice, text};
 use crate::scroll::OverflowScrollbars as _;
 use crate::{
     bridge::{Bridge, drain_into},
@@ -7,15 +8,26 @@ use crate::{
 };
 use beacon_kube::{
     ClusterSession, Delta, LogBuffer, LogEvent, LogOptions, ResourceStore, WatchKey,
-    aggregate_logs::Source,
+    aggregate_logs::Source, labels::LabelSelector,
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, TitleBar, WindowExt as _,
+    h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 const ALL: &str = "All containers";
 struct Running {
@@ -25,12 +37,16 @@ struct Running {
 pub(crate) struct AggregateLogs {
     session: Arc<ClusterSession>,
     namespaces: Vec<Option<String>>,
-    selector: Entity<InputState>,
+    selector: LabelSelector,
+    labels: Entity<ComboboxState<SearchableVec<String>>>,
+    label_load: Option<Task<()>>,
+    label_errors: Vec<String>,
+    list_errors: Vec<String>,
     search: Entity<InputState>,
     workbench: Entity<crate::log_workbench::LogWorkbench>,
     since: Option<beacon_columns::Timestamp>,
     until: Option<beacon_columns::Timestamp>,
-    container: Entity<SelectState<SearchableVec<String>>>,
+    container: Entity<SelectState<SearchableVec<Choice>>>,
     container_names: Vec<String>,
     selected_container: Option<String>,
     pods: Vec<ResourceStore>,
@@ -59,13 +75,72 @@ pub(crate) fn open(
     selector: String,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<AggregateLogs> {
-    let title = format!("Aggregated logs · {}", session.id().display_name());
-    let view = cx.new(|cx: &mut Context<AggregateLogs>| {
+) {
+    if let Err(error) = open_window(session, namespaces, &selector, window, cx) {
+        window.push_notification(error.to_string(), cx);
+    }
+}
+
+fn open_window(
+    session: Arc<ClusterSession>,
+    namespaces: Vec<Option<String>>,
+    selector: &str,
+    parent: &Window,
+    cx: &mut App,
+) -> anyhow::Result<(AnyWindowHandle, Entity<AggregateLogs>)> {
+    let selector = LabelSelector::parse(selector).map_err(anyhow::Error::msg)?;
+    let bounds = Bounds::centered(
+        parent.display(cx).map(|display| display.id()),
+        size(px(1160.), px(700.)),
+        cx,
+    );
+    gpui_kit::open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(640.), px(360.))),
+            ..TitleBar::window_options()
+        },
+        cx,
+        move |window, cx| {
+            #[cfg(all(test, feature = "ui-tests"))]
+            window.set_view_retention(false);
+            crate::i18n::window_title(
+                format!("Aggregated logs · {}", session.id().display_name()),
+                window,
+                cx,
+            );
+            window.activate_window();
+            cx.new(|cx| AggregateLogs::new(session, namespaces, selector, window, cx))
+        },
+    )
+}
+
+impl AggregateLogs {
+    fn new(
+        session: Arc<ClusterSession>,
+        namespaces: Vec<Option<String>>,
+        selector: LabelSelector,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let selected = selector.choices();
+        let labels = cx.new(|cx| {
+            let mut state =
+                ComboboxState::new(SearchableVec::new(selected.clone()), vec![], window, cx)
+                    .multiple(true)
+                    .searchable(true);
+            state.set_selected_values(&selected, window, cx);
+            state
+        });
         let search = cx.new(|cx| crate::i18n::input("Search all logs", window, cx));
         let container = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(vec![ALL.to_owned()]), None, window, cx)
-                .searchable(true)
+            SelectState::new(
+                SearchableVec::new(vec![Choice::label(ALL)]),
+                None,
+                window,
+                cx,
+            )
+            .searchable(true)
         });
         container.update(cx, |state, cx| {
             state.set_selected_value(&ALL.to_owned(), window, cx)
@@ -76,9 +151,11 @@ pub(crate) fn open(
         let mut view = AggregateLogs {
             session,
             namespaces,
-            selector: cx.new(|cx| {
-                crate::i18n::input("Pod label selector", window, cx).default_value(selector)
-            }),
+            selector,
+            labels: labels.clone(),
+            label_load: None,
+            label_errors: vec![],
+            list_errors: vec![],
             search: search.clone(),
             container: container.clone(),
             container_names: vec![ALL.into()],
@@ -116,7 +193,7 @@ pub(crate) fn open(
         view._subscriptions.push(cx.subscribe_in(
             &container,
             window,
-            |view, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+            |view, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
                 if let SelectEvent::Confirm(Some(name)) = event {
                     view.selected_container = (name != ALL).then(|| name.clone());
                     view.clear_logs(cx);
@@ -145,21 +222,74 @@ pub(crate) fn open(
                 cx.notify();
             },
         ));
+        view._subscriptions.push(cx.subscribe_in(
+            &labels,
+            window,
+            |view, _, event: &ComboboxEvent<SearchableVec<String>>, window, cx| {
+                if let ComboboxEvent::Change(choices) = event {
+                    match LabelSelector::from_choices(choices) {
+                        Ok(selector) => {
+                            view.selector = selector;
+                            view.load(window, cx);
+                        }
+                        Err(error) => window.push_notification(error, cx),
+                    }
+                }
+            },
+        ));
+        view.refresh_labels(window, cx);
         view.load(window, cx);
         view
-    });
-    let content = view.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .title(title.clone())
-            .width(px(1400.))
-            .margin_top(px(24.))
-            .child(content.clone())
-    });
-    view
-}
+    }
 
-impl AggregateLogs {
+    fn refresh_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let namespaces = self.namespaces.clone();
+        let listing = Bridge::global(cx).run_cancellable(async move {
+            let mut choices = BTreeSet::new();
+            let mut errors = Vec::new();
+            let pods = beacon_kube::resources::pod();
+            for namespace in namespaces {
+                match beacon_kube::search::objects_in(&session, &pods, namespace.as_deref()).await {
+                    Ok(objects) => choices.extend(
+                        objects
+                            .into_iter()
+                            .flat_map(|o| o.labels)
+                            .map(|(key, value)| format!("{key}={value}")),
+                    ),
+                    Err(error) => errors.push(error.user_message()),
+                }
+            }
+            (choices, errors)
+        });
+        self.label_load = Some(cx.spawn_in(window, async move |view, cx| {
+            let (mut choices, errors) = listing
+                .result()
+                .await
+                .unwrap_or_else(|e| (BTreeSet::new(), vec![e.to_string()]));
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.label_load = None;
+                view.label_errors = errors;
+                view.labels.update(cx, |state, cx| {
+                    let selected = state.selected_values();
+                    let query = state.query(cx);
+                    choices.extend(selected.iter().cloned());
+                    state.set_items(
+                        SearchableVec::new(choices.into_iter().collect::<Vec<_>>()),
+                        window,
+                        cx,
+                    );
+                    state.set_selected_values(&selected, window, cx);
+                    if !query.is_empty() {
+                        state.set_query(query, window, cx);
+                    }
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn clear_logs(&mut self, cx: &mut Context<Self>) {
         self.workbench
             .read(cx)
@@ -174,34 +304,24 @@ impl AggregateLogs {
         self.errors.clear();
     }
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = match beacon_kube::labels::LabelSelector::parse(
-            self.selector.read(cx).value().as_ref(),
-        ) {
-            Ok(selector) if !selector.is_empty() => selector.to_string(),
-            Ok(_) => {
-                self.message = Some(
-                    "Enter a label selector to choose the Pods whose logs should be combined."
-                        .into(),
-                );
-                cx.notify();
-                return;
-            }
-            Err(error) => {
-                self.message = Some(error);
-                cx.notify();
-                return;
-            }
-        };
         self._lists.clear();
         self._watches.clear();
         self.streams.clear();
         self.clear_logs(cx);
         self.message = None;
+        self.list_errors.clear();
         self.pods = self
             .namespaces
             .iter()
             .map(|_| ResourceStore::new())
             .collect();
+        self.loading = 0;
+        if self.selector.is_empty() {
+            self.sync(window, cx);
+            cx.notify();
+            return;
+        }
+        let query = self.selector.to_string();
         self.loading = self.namespaces.len();
         for (index, namespace) in self.namespaces.clone().into_iter().enumerate() {
             let mut key = WatchKey::all(beacon_kube::resources::pod()).in_namespace(namespace);
@@ -233,8 +353,12 @@ impl AggregateLogs {
                                 window,
                             ));
                         }
-                        Ok(Err(error)) => view.message = Some(error),
-                        Err(error) => view.message = Some(error.to_string()),
+                        Ok(Err(error)) => {
+                            view.list_errors.push(error);
+                        }
+                        Err(error) => {
+                            view.list_errors.push(error.to_string());
+                        }
                     }
                     cx.notify();
                 });
@@ -251,8 +375,18 @@ impl AggregateLogs {
         );
         let mut names = vec![ALL.to_owned()];
         names.extend(all.keys().map(|source| source.container.clone()));
+        if self.loading > 0 {
+            names.extend(self.selected_container.iter().cloned());
+        }
         names[1..].sort();
         names.dedup();
+        if self
+            .selected_container
+            .as_ref()
+            .is_some_and(|name| !names.contains(name))
+        {
+            self.selected_container = None;
+        }
         if names != self.container_names {
             self.container_names = names.clone();
             let selected = self
@@ -260,7 +394,9 @@ impl AggregateLogs {
                 .clone()
                 .unwrap_or_else(|| ALL.into());
             self.container.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(names), window, cx);
+                let mut items = vec![Choice::label(ALL)];
+                items.extend(names.into_iter().skip(1).map(Choice::raw));
+                state.set_items(SearchableVec::new(items), window, cx);
                 state.set_selected_value(&selected, window, cx);
             });
         }
@@ -484,6 +620,66 @@ impl AggregateLogs {
     }
 }
 
+impl AggregateLogs {
+    fn label_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let labels_loading = self.label_load.is_some();
+        let labels = self.labels.downgrade();
+        h_flex()
+            .gap_2()
+            .child(div().text_sm().child(text("Pod labels")))
+            .child(
+                div()
+                    .id("aggregate-labels")
+                    .test_support()
+                    .h(px(28.))
+                    .w(px(432.))
+                    .min_w_0()
+                    .child(
+                        Combobox::new(&self.labels)
+                            .w_full()
+                            .small()
+                            .when(!self.selector.is_empty(), |combo| {
+                                combo.footer(move |_, _| {
+                                    let labels = labels.clone();
+                                    Button::new("aggregate-clear-labels")
+                                        .ghost()
+                                        .small()
+                                        .label(text("Clear selection"))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = labels
+                                                .update(cx, |state, cx| state.clear_selection(cx));
+                                        })
+                                })
+                            })
+                            .placeholder(text("Select Pod labels"))
+                            .search_placeholder(text("Search Pod labels"))
+                            .check_icon(IconName::Check)
+                            .empty(move |_, cx| {
+                                div()
+                                    .p_2()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text(if labels_loading {
+                                        "Loading…"
+                                    } else {
+                                        "No matching labels."
+                                    }))
+                            }),
+                    ),
+            )
+            .child(
+                Button::new("aggregate-refresh-labels")
+                    .small()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(text("Refresh Pod labels"))
+                    .accessibility_label(text("Refresh Pod labels"))
+                    .disabled(labels_loading)
+                    .on_click(cx.listener(|view, _, window, cx| view.refresh_labels(window, cx))),
+            )
+    }
+}
+
 impl Render for AggregateLogs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = LogCanvas {
@@ -495,25 +691,108 @@ impl Render for AggregateLogs {
             widths: &mut self.widths,
         }
         .render(window, cx);
-        v_flex().w_full().h((window.viewport_size().height * 0.78).min(px(760.))).gap_2()
-            .child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.selector).small()))
-                .child(Button::new("apply-log-selector").small().ghost().label(crate::i18n::text("Apply selector / retry")).on_click(cx.listener(|view, _, window, cx| view.load(window, cx)))))
+        let controls = v_flex().px_3().py_2().gap_2().flex_shrink_0()
+            .child(self.label_picker(cx))
             .child(h_flex().id("aggregate-log-toolbar").w_full().overflow_x_scrollbar().gap_2().flex_shrink_0()
                 .child(div().w(px(210.)).flex_shrink_0().child(Select::new(&self.container).small().title_prefix(crate::i18n::text("Container: "))))
                 .child(div().w(px(180.)).flex_shrink_0().child(Input::new(&self.search).small()))
                 .child(Button::new("aggregate-pause").small().ghost().label(crate::i18n::text(if self.follow { "Pause follow" } else { "Resume follow" })).on_click(cx.listener(|view, _, _, cx| { view.follow = !view.follow; if view.follow { view.latest(); } cx.notify(); })))
                 .child(Button::new("aggregate-latest").small().ghost().label(crate::i18n::text("Latest")).on_click(cx.listener(|view, _, _, cx| { view.follow = true; view.latest(); cx.notify(); })))
                 .child(Button::new("aggregate-wrap").small().ghost().label(crate::i18n::text("Wrap")).on_click(cx.listener(|view, _, _, cx| { view.wrap = !view.wrap; if view.follow { view.latest(); } cx.notify(); })))
-                .child(Button::new("aggregate-previous").small().ghost().label(if self.previous { "Previous: on" } else { "Previous" }).on_click(cx.listener(|view, _, window, cx| { view.previous = !view.previous; view.clear_logs(cx); view.streams.clear(); view.sync(window, cx); })))
+                .child(Button::new("aggregate-previous").small().ghost().selected(self.previous).label(text("Previous")).on_click(cx.listener(|view, _, window, cx| { view.previous = !view.previous; view.clear_logs(cx); view.streams.clear(); view.sync(window, cx); })))
                 .child(Button::new("aggregate-copy").small().ghost().label(crate::i18n::text("Copy")).tooltip(crate::i18n::text("Copy matching retained raw lines; field projection does not remove original data")).on_click(cx.listener(|view, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(view.display.borrow().text())))))
                 .child(Button::new("aggregate-download").small().ghost().label(crate::i18n::text("Export all…")).tooltip(crate::i18n::text("Download complete available logs for every current source; active time bounds apply")).disabled(self.downloading || self.streams.is_empty()).on_click(cx.listener(|view, _, window, cx| view.download(window, cx))))
                 .when(self.downloading, |bar| bar.child(Button::new("aggregate-cancel-download").small().ghost().label(crate::i18n::text("Cancel download")).on_click(cx.listener(|view, _, _, cx| { view._download = None; view.downloading = false; view.message = Some("Download cancelled. Completed files remain in the selected folder.".into()); cx.notify(); }))))
                 .child(div().whitespace_nowrap().text_sm().child(crate::i18n::message("messages.pods_sources_lines_dropped", &[("value0", (self.pods.iter().map(ResourceStore::len).sum::<usize>()).to_string()), ("value1", (self.streams.len()).to_string()), ("value2", (self.display.borrow().rows.len()).to_string()), ("value3", (self.logs.dropped()).to_string())]).to_string())))
-            .child(self.workbench.clone())
-            .children(self.message.as_ref().map(|message| copyable_text("aggregate-message", message.clone())))
-            .when(self.loading > 0, |view| view.child(crate::i18n::text("Loading matching Pods…")))
-            .children(self.errors.iter().enumerate().map(|(index, (source, error))| copyable_text(("aggregate-stream-error", index), format!("{} {error}", source.prefix()))))
-            .child(div().flex_1().min_size_0().child(body))
+            .child(self.workbench.clone());
+        v_flex()
+            .id("aggregate-logs-window")
+            .test_support()
+            .size_full()
+            .min_size_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(|_: &crate::app::CloseTab, window, _| window.remove_window())
+            .child(
+                TitleBar::new().child(
+                    h_flex().gap_2().child(text("Aggregated logs")).child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.session.id().display_name().to_owned()),
+                    ),
+                ),
+            )
+            .child(controls)
+            .children(
+                self.label_errors
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, error)| copyable_text(("label-load-error", ix), error.clone())),
+            )
+            .children(
+                self.list_errors
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, error)| copyable_text(("aggregate-list-error", ix), error.clone())),
+            )
+            .when(
+                !self.list_errors.is_empty() || !self.errors.is_empty(),
+                |view| {
+                    view.child(
+                        Button::new("aggregate-retry")
+                            .small()
+                            .label(text("Retry"))
+                            .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+                    )
+                },
+            )
+            .when(
+                !self.selector.is_empty()
+                    && self.loading == 0
+                    && self.list_errors.is_empty()
+                    && self.pods.iter().all(ResourceStore::is_empty),
+                |view| {
+                    view.child(
+                        div()
+                            .px_3()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text("No matching Pods")),
+                    )
+                },
+            )
+            .children(
+                self.message
+                    .as_ref()
+                    .map(|message| copyable_text("aggregate-message", message.clone())),
+            )
+            .when(self.loading > 0, |view| {
+                view.child(crate::i18n::text("Loading matching Pods…"))
+            })
+            .children(
+                self.errors
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (source, error))| {
+                        copyable_text(
+                            ("aggregate-stream-error", index),
+                            format!("{} {error}", source.prefix()),
+                        )
+                    }),
+            )
+            .child(if self.selector.is_empty() {
+                v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text("Select Pod labels above to start streaming logs."))
+                    .into_any_element()
+            } else {
+                div().flex_1().min_size_0().child(body).into_any_element()
+            })
     }
 }
 
@@ -523,21 +802,90 @@ mod integration_tests {
     use crate::feature_test_support as support;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn searched_labels_change_streams_immediately_in_a_separate_window() {
+        let cx = &mut support::context();
+        let pods = [("frontend","web","prod"),("worker","api","dev"),("scheduler","api","prod")]
+            .map(|(name,app,env)| json!({"apiVersion":"v1","kind":"Pod",
+                "metadata":{"name":name,"uid":name,"namespace":"team","labels":{"app":app,"env":env}},
+                "spec":{"containers":[{"name":"main"}]},"status":{"containerStatuses":[{"name":"main","state":{"running":{}}}]}}));
+        let (_fixture, session) = support::fixture(cx, "logs-picker", pods.to_vec());
+        let parent = support::window(cx);
+        let (logs_window, view) = cx
+            .update_window(parent, |_, w, cx| {
+                open_window(session, vec![Some("team".into())], "", w, cx)
+            })
+            .unwrap()
+            .unwrap();
+        assert_ne!(parent, logs_window);
+        support::settle(cx, |cx| {
+            view.read_with(cx, |v, _| v.label_load.is_none() && v.streams.is_empty())
+        });
+        cx.update_window(logs_window, |_, w, cx| {
+            w.render_frame(cx);
+            w.click("aggregate-labels", cx);
+        })
+        .unwrap();
+        let select = |cx: &mut TestAppContext, label: &str| {
+            cx.update_window(logs_window, |_, w, cx| {
+                w.press("secondary-a", cx);
+                w.input(label, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(logs_window, |_, w, cx| {
+                w.render_frame(cx);
+                w.press("down", cx);
+                w.press("enter", cx);
+            })
+            .unwrap();
+        };
+        for (label, count) in [
+            ("app=web", 1),
+            ("app=api", 3),
+            ("env=prod", 2),
+            ("app=web", 1),
+        ] {
+            select(cx, label);
+            support::settle(cx, |cx| {
+                view.read_with(cx, |v, _| {
+                    v.loading == 0 && v.logs.len() == count && v.streams.len() == count
+                })
+            });
+        }
+        assert!(view.read_with(cx, |v, _| {
+            v.logs.to_text().contains("[team/scheduler:main]")
+        }));
+        cx.update_window(logs_window, |_, w, cx| {
+            w.click("aggregate-clear-labels", cx)
+        })
+        .unwrap();
+        support::settle(cx, |cx| {
+            view.read_with(cx, |v, _| {
+                v.selector.is_empty()
+                    && v.streams.is_empty()
+                    && v.logs.is_empty()
+                    && v._watches.is_empty()
+            })
+        });
+        cx.update_window(logs_window, |_, w, _| w.remove_window())
+            .unwrap();
+        cx.update_window(parent, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("aggregate-logs-window").is_none());
+        })
+        .unwrap();
+    }
     #[::core::prelude::v1::test]
     fn structured_filters_inspect_source_and_ranges_reach_every_aggregate_stream() {
         let cx = &mut support::context();
         let pod = json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"default","uid":"aggregate-structured","labels":{"app":"web"}},"spec":{"containers":[{"name":"app"},{"name":"sidecar"}]},"status":{"containerStatuses":[{"name":"app","state":{"running":{}}},{"name":"sidecar","state":{"running":{}}}]}});
         let (fixture, session) = support::fixture(cx, "structured-aggregate", vec![pod]);
         let window = support::window(cx);
-        let view = cx
+        let (window, view) = cx
             .update_window(window, |_, window, cx| {
-                open(
-                    session,
-                    vec![Some("default".into())],
-                    "app=web".into(),
-                    window,
-                    cx,
-                )
+                open_window(session, vec![Some("default".into())], "app=web", window, cx).unwrap()
             })
             .unwrap();
         support::settle(cx, |cx| view.read_with(cx, |view, _| view.logs.len() == 2));
@@ -586,15 +934,9 @@ mod integration_tests {
         let pod = json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"web-1","namespace":"default","uid":"one","resourceVersion":"1","labels":{"app":"web"}},"spec":{"containers":[{"name":"app","image":"busybox"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","restartCount":0,"state":{"running":{}}}]}});
         let (fixture, session) = support::fixture(cx, "aggregate-fixture", vec![pod.clone()]);
         let window = support::window(cx);
-        let view = cx
+        let (window, view) = cx
             .update_window(window, |_, window, cx| {
-                open(
-                    session,
-                    vec![Some("default".into())],
-                    "app=web".into(),
-                    window,
-                    cx,
-                )
+                open_window(session, vec![Some("default".into())], "app=web", window, cx).unwrap()
             })
             .unwrap();
         support::settle(cx, |cx| {

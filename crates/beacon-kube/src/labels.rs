@@ -57,6 +57,47 @@ impl LabelSelector {
         self.0.is_empty()
     }
 
+    /// Keep an inherited selector intact, including intersections on the same key.
+    pub fn choices(&self) -> Vec<String> {
+        let mut choices = Vec::new();
+        let mut equalities = BTreeMap::<&str, Vec<String>>::new();
+        for expr in &self.0 {
+            match expr {
+                Expression::Equal(key, _) => {
+                    equalities.entry(key).or_default().push(expr.to_string())
+                }
+                _ => choices.push(expr.to_string()),
+            }
+        }
+        choices.extend(equalities.into_values().map(|terms| terms.join(",")));
+        choices
+    }
+
+    /// Choices of different keys intersect. Several individual values of a key are alternatives.
+    pub fn from_choices(choices: &[String]) -> Result<Self, String> {
+        let mut expressions = Vec::new();
+        let mut equalities = BTreeMap::<String, Vec<String>>::new();
+        for choice in choices {
+            let terms = Self::parse(choice)?.0;
+            if let [Expression::Equal(key, value)] = terms.as_slice() {
+                equalities
+                    .entry(key.clone())
+                    .or_default()
+                    .push(value.clone());
+            } else {
+                expressions.extend(terms);
+            }
+        }
+        for (key, mut values) in equalities {
+            expressions.push(if values.len() == 1 {
+                Expression::Equal(key, values.pop().unwrap())
+            } else {
+                Expression::In(key, values.into_iter().collect())
+            });
+        }
+        Ok(Self(expressions))
+    }
+
     pub fn has_equality(&self, key: &str, value: &str) -> bool {
         self.0.iter().any(
             |expression| matches!(expression, Expression::Equal(k, v) if k == key && v == value),
@@ -319,5 +360,28 @@ mod tests {
         let previous = selector.clone();
         assert!(selector.toggle_equality("bad key", "x").is_err());
         assert_eq!(selector, previous);
+    }
+
+    #[test]
+    fn choices_match_alternative_values_and_preserve_inherited_requirements() {
+        let selector =
+            LabelSelector::from_choices(&["app=api".into(), "app=web".into(), "env=prod".into()])
+                .unwrap();
+        assert!(selector.matches(Some(&labels())));
+        assert!(!selector.matches(Some(&BTreeMap::from([("app".into(), "api".into())]))));
+        for query in [
+            "empty=",
+            "app=web,!debug,env in (qa,prod)",
+            "app=web,app=api",
+            "env!=qa,app",
+        ] {
+            let inherited = LabelSelector::parse(query).unwrap();
+            let restored = LabelSelector::from_choices(&inherited.choices()).unwrap();
+            assert_eq!(
+                inherited.matches(Some(&labels())),
+                restored.matches(Some(&labels())),
+                "{query}"
+            );
+        }
     }
 }
