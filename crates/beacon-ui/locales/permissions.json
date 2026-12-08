@@ -1,0 +1,187 @@
+{
+  "_version": 2,
+  "permissions.account_name": {
+    "en": "Account name",
+    "zh-CN": "服务账号名称"
+  },
+  "permissions.user_name": {
+    "en": "User name",
+    "zh-CN": "用户名"
+  },
+  "permissions.group_name": {
+    "en": "Group name",
+    "zh-CN": "组名"
+  },
+  "permissions.account_namespace": {
+    "en": "Account namespace",
+    "zh-CN": "服务账号所在命名空间"
+  },
+  "permissions.check_access": {
+    "en": "Check access",
+    "zh-CN": "检查权限"
+  },
+  "permissions.role_bindings": {
+    "en": "Role bindings",
+    "zh-CN": "角色绑定"
+  },
+  "permissions.can_this_identity_perform_an_action": {
+    "en": "Can this identity perform an action?",
+    "zh-CN": "此身份可以执行这项操作吗？"
+  },
+  "permissions.verb": {
+    "en": "Verb",
+    "zh-CN": "操作"
+  },
+  "permissions.resource_type": {
+    "en": "Resource type",
+    "zh-CN": "资源类型"
+  },
+  "permissions.check_permission": {
+    "en": "Check permission",
+    "zh-CN": "检查权限"
+  },
+  "permissions.denied": {
+    "en": "Denied",
+    "zh-CN": "拒绝"
+  },
+  "permissions.unable_to_check": {
+    "en": "Unable to check",
+    "zh-CN": "无法判定"
+  },
+  "permissions.role_unavailable": {
+    "en": "Role unavailable",
+    "zh-CN": "角色不可用"
+  },
+  "permissions.where_does_access_come_from": {
+    "en": "Where does access come from?",
+    "zh-CN": "权限来自哪些角色绑定？"
+  },
+  "permissions.load_bindings": {
+    "en": "Load bindings",
+    "zh-CN": "加载绑定"
+  },
+  "permissions.load_bindings_for_this_identity_and_scope": {
+    "en": "Load bindings for this identity and scope.",
+    "zh-CN": "点击“加载绑定”查看此身份在目标范围内的授权。"
+  },
+  "permissions.no_bindings_match_your_filter": {
+    "en": "No bindings match your filter.",
+    "zh-CN": "没有符合筛选条件的绑定。"
+  },
+  "permissions.all_namespaces_cluster_scope": {
+    "en": "All namespaces / cluster scope",
+    "zh-CN": "所有命名空间或集群范围"
+  },
+  "permissions.groups": {
+    "en": "Groups",
+    "zh-CN": "用户组"
+  },
+  "permissions.subresource": {
+    "en": "Subresource",
+    "zh-CN": "子资源"
+  },
+  "permissions.urls": {
+    "en": "URLs",
+    "zh-CN": "URL"
+  },
+  "permissions.rules_count": {
+    "en": "Rules · %{count}",
+    "zh-CN": "规则 · %{count}"
+  },
+  "permissions.match_count": {
+    "en": "Matching bindings · %{count}",
+    "zh-CN": "匹配的绑定 · %{count}"
+  },
+  "permissions.check_as": {
+    "en": "Check as",
+    "zh-CN": "选择身份"
+  },
+  "permissions.subresource_and_object_name": {
+    "en": "Subresource and object name",
+    "zh-CN": "子资源与对象名称"
+  },
+  "permissions.read_one": {
+    "en": "Read one",
+    "zh-CN": "读取"
+  },
+  "permissions.list": {
+    "en": "List",
+    "zh-CN": "列出"
+  },
+  "permissions.watch": {
+    "en": "Watch",
+    "zh-CN": "监听"
+  },
+  "permissions.modify_fields": {
+    "en": "Modify fields",
+    "zh-CN": "修改字段"
+  },
+  "permissions.delete_collection": {
+    "en": "Delete collection",
+    "zh-CN": "批量删除"
+  },
+  "permissions.bind_role": {
+    "en": "Bind role",
+    "zh-CN": "绑定角色"
+  },
+  "permissions.escalate_privileges": {
+    "en": "Escalate privileges",
+    "zh-CN": "提升权限"
+  },
+  "permissions.impersonate": {
+    "en": "Impersonate",
+    "zh-CN": "模拟身份"
+  },
+  "permissions.evaluation_error": {
+    "en": "Evaluation incomplete · %{error}",
+    "zh-CN": "评估不完整 · %{error}"
+  },
+  "permissions.current_credentials": {
+    "en": "Uses this cluster connection’s credentials.",
+    "zh-CN": "使用当前集群连接的凭据。"
+  },
+  "permissions.explicit_groups": {
+    "en": "Select the groups to include in this check.",
+    "zh-CN": "选择本次检查需要计入的用户组。"
+  },
+  "permissions.group_grants": {
+    "en": "Checks the permissions granted to this group.",
+    "zh-CN": "检查授予此用户组的权限。"
+  },
+  "permissions.identity_error": {
+    "en": "Could not read the current identity. You can still check an action. %{error}",
+    "zh-CN": "无法读取当前身份，仍可检查具体操作。%{error}"
+  },
+  "permissions.use_value": {
+    "en": "Use “%{name}”",
+    "zh-CN": "使用“%{name}”"
+  },
+  "permissions.select_name": {
+    "en": "Select or enter a name",
+    "zh-CN": "选择或输入名称"
+  },
+  "permissions.search_or_enter": {
+    "en": "Search or enter a name",
+    "zh-CN": "搜索或输入名称"
+  },
+  "permissions.enter_name": {
+    "en": "Type a name to use it.",
+    "zh-CN": "输入名称即可使用。"
+  },
+  "permissions.partial_names": {
+    "en": "Some names could not be loaded. You can enter a name.",
+    "zh-CN": "部分候选无法加载，仍可输入名称。"
+  },
+  "permissions.any_object": {
+    "en": "Any resource name",
+    "zh-CN": "不限资源名称"
+  },
+  "permissions.main_resource": {
+    "en": "Main resource",
+    "zh-CN": "主资源"
+  },
+  "permissions.no_groups": {
+    "en": "No groups",
+    "zh-CN": "不指定用户组"
+  }
+}

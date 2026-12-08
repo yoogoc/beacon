@@ -15,8 +15,44 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::sync::Arc;
-type Picker = Entity<SelectState<SearchableVec<String>>>;
+use std::{collections::HashSet, sync::Arc};
+
+mod picker;
+mod presentation;
+use picker::{Field, OpenPicker};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Check,
+    Bindings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Allowed,
+    Denied,
+    Unknown,
+}
+
+#[derive(Clone)]
+struct Verb {
+    value: String,
+    label: &'static str,
+}
+impl SelectItem for Verb {
+    type Value = String;
+    fn value(&self) -> &String {
+        &self.value
+    }
+    fn title(&self) -> SharedString {
+        let label = crate::i18n::text(self.label);
+        if label.is_empty() || label.eq_ignore_ascii_case(&self.value) {
+            return self.value.clone().into();
+        }
+        format!("{label} ({})", self.value).into()
+    }
+}
+type Picker = Entity<SelectState<SearchableVec<Verb>>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Current,
@@ -26,7 +62,7 @@ enum Mode {
 }
 fn input(value: &str, placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| {
-        let mut input = InputState::new(window, cx).placeholder(placeholder.to_owned());
+        let mut input = crate::i18n::input(placeholder.to_owned(), window, cx);
         input.set_value(value.to_owned(), window, cx);
         input
     })
@@ -54,12 +90,16 @@ impl SelectItem for Resource {
 pub(crate) struct Permissions {
     session: Arc<ClusterSession>,
     mode: Mode,
-    name: Entity<InputState>,
-    sa_namespace: Entity<InputState>,
-    groups: Entity<InputState>,
-    namespace: Entity<InputState>,
-    subresource: Entity<InputState>,
-    object_name: Entity<InputState>,
+    page: Page,
+    advanced: bool,
+    expanded: HashSet<usize>,
+    picker: Option<OpenPicker>,
+    name: String,
+    sa_namespace: String,
+    groups: Vec<String>,
+    namespace: String,
+    subresource: String,
+    object_name: String,
     search: Entity<InputState>,
     verb: Picker,
     resource: Entity<SelectState<SearchableVec<Resource>>>,
@@ -69,7 +109,7 @@ pub(crate) struct Permissions {
     visible: Vec<usize>,
     list: ListState,
     errors: Vec<String>,
-    answer: Option<(bool, String)>,
+    answer: Option<(Decision, String)>,
     loading: bool,
     checking: bool,
     dirty: bool,
@@ -87,76 +127,52 @@ impl Permissions {
         cx: &mut Context<Self>,
     ) -> Self {
         let (mode, name, sa_namespace, groups) = match subject {
-            Subject::Current => (
-                Mode::Current,
-                String::new(),
-                "default".into(),
-                String::new(),
-            ),
+            Subject::Current => (Mode::Current, String::new(), "default".into(), Vec::new()),
             Subject::ServiceAccount { namespace, name } => {
-                (Mode::ServiceAccount, name, namespace, String::new())
+                (Mode::ServiceAccount, name, namespace, Vec::new())
             }
-            Subject::User { name, groups } => {
-                (Mode::User, name, "default".into(), groups.join(", "))
-            }
-            Subject::Group(name) => (Mode::Group, name, "default".into(), String::new()),
+            Subject::User { name, groups } => (Mode::User, name, "default".into(), groups),
+            Subject::Group(name) => (Mode::Group, name, "default".into(), Vec::new()),
         };
-        let name = input(&name, "Subject name", window, cx);
-        let sa_namespace = input(&sa_namespace, "ServiceAccount namespace", window, cx);
-        let groups = input(&groups, "Groups, separated by commas", window, cx);
-        let namespace = input(
-            query.namespace.as_deref().unwrap_or(""),
-            "Namespace (empty = all namespaces / cluster scope)",
-            window,
-            cx,
-        );
-        let subresource = input(
-            &query.subresource,
-            "Subresource, e.g. log or exec",
-            window,
-            cx,
-        );
-        let object_name = input(
-            query.name.as_deref().unwrap_or(""),
-            "Resource name (optional)",
-            window,
-            cx,
-        );
+        let namespace = query.namespace.unwrap_or_default();
+        let subresource = query.subresource;
+        let object_name = query.name.unwrap_or_default();
+        let advanced = !subresource.is_empty() || !object_name.is_empty();
         let search = input("", "Filter rules by verb, resource or binding", window, cx);
         let verb = cx.new(|cx| {
-            let mut state = SelectState::new(
-                SearchableVec::new(
-                    [
-                        "get",
-                        "list",
-                        "watch",
-                        "create",
-                        "update",
-                        "patch",
-                        "delete",
-                        "deletecollection",
-                        "bind",
-                        "escalate",
-                        "impersonate",
-                    ]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>(),
-                ),
-                None,
-                window,
-                cx,
-            )
-            .searchable(true);
-            state.set_selected_value(
-                &if query.verb.is_empty() {
-                    "get".into()
-                } else {
-                    query.verb.clone()
-                },
-                window,
-                cx,
-            );
+            let selected = if query.verb.is_empty() {
+                "get"
+            } else {
+                &query.verb
+            };
+            let mut verbs: Vec<_> = [
+                ("get", "Read one"),
+                ("list", "List"),
+                ("watch", "Watch"),
+                ("create", "Create"),
+                ("update", "Replace"),
+                ("patch", "Modify fields"),
+                ("delete", "Delete"),
+                ("deletecollection", "Delete collection"),
+                ("bind", "Bind role"),
+                ("escalate", "Escalate privileges"),
+                ("impersonate", "Impersonate"),
+            ]
+            .into_iter()
+            .map(|(value, label)| Verb {
+                value: value.to_owned(),
+                label,
+            })
+            .collect();
+            if !verbs.iter().any(|verb| verb.value == selected) {
+                verbs.push(Verb {
+                    value: selected.to_owned(),
+                    label: "",
+                });
+            }
+            let mut state =
+                SelectState::new(SearchableVec::new(verbs), None, window, cx).searchable(true);
+            state.set_selected_value(&selected.to_owned(), window, cx);
             state
         });
         let mut resources: Vec<_> = session
@@ -192,23 +208,6 @@ impl Permissions {
             state
         });
         let mut subscriptions = Vec::new();
-        for field in [&name, &sa_namespace, &groups, &namespace] {
-            subscriptions.push(cx.subscribe(field, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.invalidate(cx);
-                }
-            }));
-        }
-        for field in [&subresource, &object_name] {
-            subscriptions.push(cx.subscribe(field, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view._query = None;
-                    view.checking = false;
-                    view.answer = None;
-                    cx.notify();
-                }
-            }));
-        }
         subscriptions.push(cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.filter(cx);
@@ -216,25 +215,38 @@ impl Permissions {
         }));
         subscriptions.push(cx.subscribe(
             &verb,
-            |view, _, _: &SelectEvent<SearchableVec<String>>, cx| {
+            |view, _, _: &SelectEvent<SearchableVec<Verb>>, cx| {
                 view.answer = None;
                 view._query = None;
                 view.checking = false;
                 cx.notify();
             },
         ));
+        let mut previous_resource = resource.read(cx).selected_value().cloned();
         subscriptions.push(cx.subscribe(
             &resource,
-            |view, _, _: &SelectEvent<SearchableVec<Resource>>, cx| {
+            move |view, state, _: &SelectEvent<SearchableVec<Resource>>, cx| {
+                let selected = state.read(cx).selected_value().cloned();
+                if previous_resource == selected {
+                    return;
+                }
+                previous_resource = selected;
+                view.subresource.clear();
+                view.object_name.clear();
+                view.picker = None;
                 view.answer = None;
                 view._query = None;
                 view.checking = false;
                 cx.notify();
             },
         ));
-        let mut view = Self {
+        Self {
             session,
             mode,
+            picker: None,
+            page: Page::Check,
+            advanced,
+            expanded: HashSet::new(),
             name,
             sa_namespace,
             groups,
@@ -257,9 +269,7 @@ impl Permissions {
             _load: None,
             _query: None,
             _subscriptions: subscriptions,
-        };
-        view.inspect(window, cx);
-        view
+        }
     }
     fn invalidate(&mut self, cx: &mut Context<Self>) {
         self._load = None;
@@ -267,6 +277,7 @@ impl Permissions {
         self.loading = false;
         self.checking = false;
         self.identity = None;
+        self.expanded.clear();
         self.grants.clear();
         self.visible.clear();
         self.list.reset(0);
@@ -275,12 +286,12 @@ impl Permissions {
         self.dirty = true;
         cx.notify();
     }
-    fn subject(&self, cx: &App) -> Result<Subject, String> {
-        let name = self.name.read(cx).value().trim().to_string();
+    fn subject(&self) -> Result<Subject, String> {
+        let name = self.name.trim().to_string();
         if self.mode != Mode::Current && name.is_empty() {
             return Err("Enter the subject name.".into());
         }
-        let ns = self.sa_namespace.read(cx).value().trim().to_string();
+        let ns = self.sa_namespace.trim().to_string();
         Ok(match self.mode {
             Mode::Current => Subject::Current,
             Mode::ServiceAccount => {
@@ -294,15 +305,7 @@ impl Permissions {
             }
             Mode::User => Subject::User {
                 name,
-                groups: self
-                    .groups
-                    .read(cx)
-                    .value()
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|group| !group.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
+                groups: self.groups.clone(),
             },
             Mode::Group => Subject::Group(name),
         })
@@ -318,8 +321,8 @@ impl Permissions {
             .iter()
             .find(|resource| &resource.value == selected)
             .ok_or("Resource is no longer available.")?;
-        let optional = |field: &Entity<InputState>| {
-            let value = field.read(cx).value().trim().to_string();
+        let optional = |field: &str| {
+            let value = field.trim().to_string();
             (!value.is_empty()).then_some(value)
         };
         Ok(Query {
@@ -331,25 +334,30 @@ impl Permissions {
                 .ok_or("Choose a verb.")?,
             group: resource.group.clone(),
             resource: resource.plural.clone(),
-            subresource: self.subresource.read(cx).value().trim().into(),
-            namespace: optional(&self.namespace),
+            subresource: self.subresource.trim().into(),
+            namespace: if self.cluster_scoped(cx) {
+                None
+            } else {
+                optional(&self.namespace)
+            },
             name: optional(&self.object_name),
         })
     }
     fn inspect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let subject = match self.subject(cx) {
+        let subject = match self.subject() {
             Ok(subject) => subject,
             Err(error) => {
-                self.errors = vec![error];
+                self.errors = vec![crate::i18n::text(error).to_string()];
                 cx.notify();
                 return;
             }
         };
-        let namespace = self.namespace.read(cx).value().trim().to_string();
+        let namespace = self.namespace.trim().to_string();
         let namespace = (!namespace.is_empty()).then_some(namespace);
         self._load = None;
         self.loading = true;
         self.errors.clear();
+        self.expanded.clear();
         self.grants.clear();
         self.visible.clear();
         self.list.reset(0);
@@ -370,17 +378,40 @@ impl Permissions {
                 .unwrap_or_default();
             (identity, catalog.errors, grants)
         });
-        self._load=Some(cx.spawn_in(window,async move|view,cx| {let result=task.result().await;let _=view.update(cx,|view,cx|{view.loading=false;match result {Ok((identity,errors,grants))=>{view.errors=errors;match identity {Ok(identity)=>view.identity=Some(identity),Err(error)=>view.errors.push(crate::i18n::message("messages.identity_could_not_be_read_error_can_i_can_still_query_the_current_user", &[("error", (error).to_string())]).to_string())}view.grants=grants;},Err(error)=>view.errors.push(error.to_string())}view.filter(cx);cx.notify();});}));
+        self._load = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = task.result().await;
+            let _ = view.update(cx, |view, cx| {
+                view.loading = false;
+                match result {
+                    Ok((identity, errors, grants)) => {
+                        view.errors = errors;
+                        match identity {
+                            Ok(identity) => view.identity = Some(identity),
+                            Err(error) => view.errors.push(
+                                crate::i18n::message(
+                                    "permissions.identity_error",
+                                    &[("error", error)],
+                                )
+                                .to_string(),
+                            ),
+                        }
+                        view.grants = grants;
+                    }
+                    Err(error) => view.errors.push(error.to_string()),
+                }
+                view.filter(cx);
+            });
+        }));
         cx.notify();
     }
     fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (subject, query) = match self
-            .subject(cx)
+            .subject()
             .and_then(|subject| self.query(cx).map(|query| (subject, query)))
         {
             Ok(values) => values,
             Err(error) => {
-                self.answer = Some((false, error));
+                self.answer = Some((Decision::Unknown, crate::i18n::text(error).to_string()));
                 cx.notify();
                 return;
             }
@@ -389,7 +420,21 @@ impl Permissions {
         self.checking = true;
         self.answer = None;
         let session = self.session.clone();
-        let description = query.describe();
+        let mut resource = query.resource.clone();
+        if !query.group.is_empty() {
+            resource.push_str(&format!(".{}", query.group));
+        }
+        if let Some(name) = &query.name {
+            resource.push_str(&format!("/{name}"));
+        }
+        if !query.subresource.is_empty() {
+            resource.push_str(&format!("/{}", query.subresource));
+        }
+        let scope = query
+            .namespace
+            .clone()
+            .unwrap_or_else(|| crate::i18n::text("All namespaces / cluster scope").to_string());
+        let description = format!("{} {} · {}", query.verb, resource, scope);
         let task = Bridge::global(cx).run_cancellable(async move {
             rbac::can_i(&session, &subject, &query)
                 .await
@@ -401,32 +446,41 @@ impl Permissions {
                 view.checking = false;
                 view.answer = Some(match result {
                     Ok(Ok(answer)) => {
-                        let mut text = format!(
-                            "{}: {}",
-                            if answer.allowed {
-                                "Allowed"
-                            } else {
-                                "Not allowed"
-                            },
-                            description
-                        );
+                        let mut text = description;
                         if let Some(reason) = answer.reason.filter(|s| !s.is_empty()) {
                             text.push_str(&format!("\n{reason}"));
                         }
+                        let incomplete = answer
+                            .evaluation_error
+                            .as_ref()
+                            .is_some_and(|s| !s.is_empty());
                         if let Some(error) = answer.evaluation_error.filter(|s| !s.is_empty()) {
-                            text.push_str(&format!("\nEvaluation incomplete: {error}"));
+                            text.push('\n');
+                            text.push_str(&crate::i18n::message(
+                                "permissions.evaluation_error",
+                                &[("error", error)],
+                            ));
                         }
-                        (answer.allowed, text)
+                        (
+                            if answer.allowed {
+                                Decision::Allowed
+                            } else if incomplete && !answer.denied.unwrap_or(false) {
+                                Decision::Unknown
+                            } else {
+                                Decision::Denied
+                            },
+                            text,
+                        )
                     }
                     Ok(Err(error)) => (
-                        false,
+                        Decision::Unknown,
                         crate::i18n::message(
                             "messages.permission_could_not_be_evaluated_error",
                             &[("error", (error).to_string())],
                         )
                         .to_string(),
                     ),
-                    Err(error) => (false, error.to_string()),
+                    Err(error) => (Decision::Unknown, error.to_string()),
                 });
                 cx.notify();
             });
@@ -456,176 +510,6 @@ impl Permissions {
         self.list.reset(self.visible.len());
         cx.notify();
     }
-    fn link(
-        &self,
-        id: impl Into<ElementId>,
-        kind: &str,
-        target: &ObjectRef,
-        disabled: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let known = self
-            .session
-            .discovery()
-            .kinds()
-            .iter()
-            .find(|candidate| {
-                candidate.resource.group == rbac::GROUP && candidate.resource.kind == kind
-            })
-            .cloned()
-            .map(Arc::new);
-        let target = target.clone();
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(format!("{kind} · {}", target.name))
-            .text_color(cx.theme().resource_link())
-            .disabled(disabled || known.is_none())
-            .on_click(cx.listener(move |_, _, _, cx| {
-                if let Some(kind) = known.clone() {
-                    cx.emit(OwnerRequested {
-                        kind,
-                        target: target.clone(),
-                    });
-                }
-            }))
-            .into_any_element()
-    }
-    fn render_grant(&self, row: usize, cx: &Context<Self>) -> AnyElement {
-        let grant = &self.grants[self.visible[row]];
-        v_flex()
-            .id(("permission-grant", row))
-            .test_support()
-            .p_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(self.link(
-                        ("permission-binding", row),
-                        &grant.binding_kind,
-                        &grant.binding,
-                        false,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("→"),
-                    )
-                    .child(self.link(
-                        ("permission-role", row),
-                        &grant.role_kind,
-                        &grant.role,
-                        grant.missing,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(copyable_text(
-                        ("permission-match", row),
-                        crate::i18n::message(
-                            "messages.applies_in",
-                            &[
-                                ("value0", (grant.matched_subjects.join(", ")).to_string()),
-                                (
-                                    "value1",
-                                    (grant
-                                        .binding
-                                        .namespace
-                                        .as_deref()
-                                        .unwrap_or("all namespaces and cluster scope"))
-                                    .to_string(),
-                                ),
-                            ],
-                        )
-                        .to_string(),
-                    )),
-            )
-            .when(grant.missing, |view| {
-                view.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().warning)
-                        .child(crate::i18n::text(
-                            "Role is missing or could not be read. No rules are inferred.",
-                        )),
-                )
-            })
-            .children(grant.rules.iter().enumerate().map(|(index, rule)| {
-                let fields = [
-                    ("verbs", "Verbs"),
-                    ("apiGroups", "API groups"),
-                    ("resources", "Resources"),
-                    ("resourceNames", "Names"),
-                    ("nonResourceURLs", "URLs"),
-                ]
-                .into_iter()
-                .filter_map(|(key, label)| {
-                    rule.get(key).map(|value| {
-                        format!(
-                            "{label}: {}",
-                            value
-                                .as_array()
-                                .map(|values| values
-                                    .iter()
-                                    .map(|value| if value == "" {
-                                        "core".into()
-                                    } else {
-                                        value.as_str().unwrap_or("?").to_string()
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", "))
-                                .unwrap_or_else(|| value.to_string())
-                        )
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-                div()
-                    .pl_2()
-                    .border_l_2()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .child(copyable_text(
-                        (SharedString::from(format!("permission-rule-{row}")), index),
-                        fields,
-                    ))
-            }))
-            .into_any_element()
-    }
-}
-impl Render for Permissions {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let modes = [
-            (Mode::Current, "Current user"),
-            (Mode::ServiceAccount, "ServiceAccount"),
-            (Mode::User, "User"),
-            (Mode::Group, "Group"),
-        ];
-        v_flex().size_full().min_size_0().bg(cx.theme().background).text_color(cx.theme().foreground).on_action(|_:&crate::app::CloseTab,window,_|window.remove_window())
-            .child(TitleBar::new().child(crate::i18n::text("Permissions")))
-            .child(v_flex().p_4().gap_2().border_b_1().border_color(cx.theme().border)
-                .child(h_flex().gap_1().children(modes.into_iter().enumerate().map(|(index,(mode,label))|Button::new(("permission-subject-mode",index)).ghost().small().label(crate::i18n::text(label)).selected(self.mode==mode).on_click(cx.listener(move|view,_,_,cx|{view.mode=mode;view.invalidate(cx);})))) )
-                .when(self.mode!=Mode::Current,|view|view.child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.name).small())).when(self.mode==Mode::ServiceAccount,|row|row.child(div().flex_1().child(Input::new(&self.sa_namespace).small())))))
-                .when(self.mode==Mode::User,|view|view.child(Input::new(&self.groups).small()))
-                .child(h_flex().gap_2().items_center().child(div().flex_1().child(Input::new(&self.namespace).small())).child(Button::new("permission-inspect").small().outline().label(crate::i18n::text(if self.loading{"Loading…"}else{"Inspect bindings"})).disabled(self.loading).on_click(cx.listener(|view,_,window,cx|view.inspect(window,cx)))))
-                .child(h_flex().gap_2().child(div().w(px(140.)).child(Select::new(&self.verb).small())).child(div().flex_1().min_w_0().child(Select::new(&self.resource).small())))
-                .child(h_flex().gap_2().child(div().flex_1().child(Input::new(&self.subresource).small())).child(div().flex_1().child(Input::new(&self.object_name).small())).child(Button::new("permission-can-i").small().primary().label(crate::i18n::text(if self.checking{"Checking…"}else{"Can I?"})).disabled(self.checking).on_click(cx.listener(|view,_,window,cx|view.check(window,cx)))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::text("Can I uses the API server. Other subjects require SubjectAccessReview permission. User groups must be entered explicitly; Group queries test that group's grants."))))
-            .when_some(self.answer.as_ref(),|view,(allowed,message)|view.child(div().id("permission-answer").test_support().px_4().py_2().text_sm().text_color(if *allowed{cx.theme().success}else{cx.theme().warning}).child(copyable_text("permission-answer-text",message.clone()))))
-            .when(!self.errors.is_empty(),|view|view.child(v_flex().id("permission-errors").max_h(px(140.)).overflow_y_scrollbar().children(self.errors.iter().enumerate().map(|(index,error)|div().id(("permission-error",index)).test_support().px_4().py_1().text_xs().text_color(cx.theme().warning).child(copyable_text(("permission-error-text",index),error.clone()))))))
-            .child(v_flex().px_4().py_2().gap_1().child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.dirty{"Inspect bindings to refresh this subject and scope.".into()}else{crate::i18n::message("messages.matching_bindings_rbac_sources_only_other_authorizers_may_affect_can_i", &[("value0", (self.visible.len()).to_string())]).to_string()})).child(Input::new(&self.search).small()))
-            .child(div().flex_1().min_size_0().when(self.visible.is_empty(),|view|view.child(div().id("permission-empty").test_support().p_4().text_sm().text_color(cx.theme().muted_foreground).child(crate::i18n::text(if self.loading{"Loading RBAC sources…"}else if self.identity.is_none()||!self.errors.is_empty(){"Bindings could not be fully checked. Review the messages above."}else{"No matching bindings in this scope."}))))
-                .when(!self.visible.is_empty(),|view|view.child(list(self.list.clone(),cx.processor(|view,row,_,cx|view.render_grant(row,cx))).size_full())))
-    }
 }
 pub(crate) fn open(session: Arc<ClusterSession>, subject: Subject, query: Query, cx: &mut App) {
     cx.defer(move |cx| {
@@ -633,7 +517,7 @@ pub(crate) fn open(session: Arc<ClusterSession>, subject: Subject, query: Query,
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(980.), px(780.)),
+                size(px(900.), px(620.)),
                 cx,
             ))),
             window_min_size: Some(size(px(680.), px(580.))),

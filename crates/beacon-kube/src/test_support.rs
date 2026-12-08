@@ -340,6 +340,7 @@ async fn serve(
         "deployments" => "Deployment",
         "replicasets" => "ReplicaSet",
         "namespaces" => "Namespace",
+        "serviceaccounts" => "ServiceAccount",
         "configmaps" => "ConfigMap",
         "secrets" => "Secret",
         "roles" => "Role",

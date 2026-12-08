@@ -14,7 +14,18 @@ pub struct Object {
 
 /// All namespaces, paginated to avoid server defaults silently truncating the catalog.
 pub async fn objects(session: &ClusterSession, kind: &Kind) -> Result<Vec<Object>> {
-    let api: Api<DynamicObject> = Api::all_with(session.client().clone(), &kind.resource);
+    objects_in(session, &kind.resource, None).await
+}
+
+pub async fn objects_in(
+    session: &ClusterSession,
+    resource: &kube::api::ApiResource,
+    namespace: Option<&str>,
+) -> Result<Vec<Object>> {
+    let api: Api<DynamicObject> = match namespace {
+        Some(ns) => Api::namespaced_with(session.client().clone(), ns, resource),
+        None => Api::all_with(session.client().clone(), resource),
+    };
     let mut params = ListParams::default().limit(500);
     let mut objects = Vec::new();
     loop {

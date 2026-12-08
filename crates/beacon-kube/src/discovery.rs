@@ -15,7 +15,7 @@ use kube::{
     Api, Client,
     api::{ApiResource, DynamicObject, ListParams},
     core::GroupVersionKind,
-    discovery::{Scope, verbs},
+    discovery::{ApiCapabilities, Scope, verbs},
 };
 use serde_json::Value;
 
@@ -70,12 +70,16 @@ impl Kind {
 #[derive(Debug, Clone, Default)]
 pub struct Discovery {
     kinds: Vec<Kind>,
+    subresources: HashMap<GroupVersionKind, Vec<String>>,
 }
 
 impl Discovery {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn from_kinds(kinds: Vec<Kind>) -> Self {
-        Self { kinds }
+        Self {
+            kinds,
+            ..Default::default()
+        }
     }
     /// Asks the cluster what it serves.
     ///
@@ -94,17 +98,33 @@ impl Discovery {
             }
         };
 
-        let mut kinds: Vec<Kind> = discovery
-            .groups()
-            .flat_map(|group| group.recommended_resources())
-            .map(|(resource, capabilities)| Kind {
-                resource,
-                namespaced: capabilities.scope == Scope::Namespaced,
-                verbs: capabilities.operations,
-            })
-            .filter(Kind::is_listable)
-            .collect();
+        Ok(Self::from_resources(
+            discovery
+                .groups()
+                .flat_map(|group| group.recommended_resources()),
+        ))
+    }
 
+    fn from_resources(resources: impl IntoIterator<Item = (ApiResource, ApiCapabilities)>) -> Self {
+        let mut kinds = Vec::new();
+        let mut subresources = HashMap::new();
+        for (resource, caps) in resources {
+            let kind = Kind {
+                resource,
+                namespaced: caps.scope == Scope::Namespaced,
+                verbs: caps.operations,
+            };
+            if kind.is_listable() {
+                subresources.insert(
+                    kind.gvk(),
+                    caps.subresources
+                        .into_iter()
+                        .map(|(sub, _)| sub.plural)
+                        .collect(),
+                );
+                kinds.push(kind);
+            }
+        }
         // Alphabetical by kind, then group: the order a list of names is read
         // in, rather than the order the API server happened to answer in.
         kinds.sort_by(|left, right| {
@@ -113,7 +133,17 @@ impl Discovery {
         });
 
         tracing::info!(kinds = kinds.len(), "discovered");
-        Ok(Self { kinds })
+        Self {
+            kinds,
+            subresources,
+        }
+    }
+
+    pub fn subresources(&self, kind: &Kind) -> &[String] {
+        self.subresources
+            .get(&kind.gvk())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     pub fn kinds(&self) -> &[Kind] {
@@ -233,8 +263,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn subresource_choices_follow_the_discovered_parent() {
+        let resources = [
+            ("Widget", vec!["scale", "status"]),
+            ("Gadget", vec!["status"]),
+        ]
+        .map(|(name, subs)| {
+            let parent = kind("example.io", "v1", name, &["list", "watch"]);
+            let gvk = parent.gvk();
+            let caps = ApiCapabilities {
+                scope: Scope::Namespaced,
+                operations: parent.verbs,
+                subresources: subs
+                    .into_iter()
+                    .map(|sub| {
+                        (
+                            ApiResource::from_gvk_with_plural(&gvk, sub),
+                            ApiCapabilities {
+                                scope: Scope::Namespaced,
+                                operations: vec![],
+                                subresources: vec![],
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+            (parent.resource, caps)
+        });
+        let discovered = Discovery::from_resources(resources);
+        assert_eq!(
+            discovered.subresources(discovered.find("Widget").unwrap()),
+            ["scale", "status"]
+        );
+        assert_eq!(
+            discovered.subresources(discovered.find("Gadget").unwrap()),
+            ["status"]
+        );
+    }
+
     fn discovery(kinds: Vec<Kind>) -> Discovery {
-        Discovery { kinds }
+        Discovery::from_kinds(kinds)
     }
 
     /// Everything is built on watches, so a kind that cannot be watched cannot

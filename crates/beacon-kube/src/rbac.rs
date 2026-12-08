@@ -178,6 +178,43 @@ pub struct Catalog {
     pub objects: Vec<(String, Arc<DynamicObject>)>,
     pub errors: Vec<String>,
 }
+/// Users and groups are external identities. Read the names mentioned in accessible bindings.
+pub async fn binding_subject_names(
+    session: Arc<ClusterSession>,
+    namespace: Option<String>,
+    subject_kind: &str,
+) -> (Vec<String>, Vec<String>) {
+    let mut names = std::collections::BTreeSet::new();
+    let mut errors = Vec::new();
+    for (kind, plural, ns) in [
+        ("RoleBinding", "rolebindings", namespace),
+        ("ClusterRoleBinding", "clusterrolebindings", None),
+    ] {
+        let resource =
+            ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk(GROUP, "v1", kind), plural);
+        match session
+            .clone()
+            .list_objects(WatchKey::all(resource).in_namespace(ns))
+            .await
+        {
+            Ok(bindings) => {
+                for binding in bindings {
+                    if let Some(subjects) = binding.data["subjects"].as_array() {
+                        names.extend(
+                            subjects
+                                .iter()
+                                .filter(|s| s["kind"] == subject_kind)
+                                .filter_map(|s| s["name"].as_str().map(str::to_owned)),
+                        );
+                    }
+                }
+            }
+            Err(error) => errors.push(error.user_message()),
+        }
+    }
+    (names.into_iter().collect(), errors)
+}
+
 pub async fn catalog(session: Arc<ClusterSession>, namespace: Option<String>) -> Catalog {
     let mut catalog = Catalog::default();
     for (kind, plural, namespaced) in [
