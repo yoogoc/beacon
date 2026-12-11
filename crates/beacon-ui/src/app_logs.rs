@@ -21,6 +21,7 @@ use file::{Filter, Level, Line, Snapshot};
 struct LogWindow {
     directory: PathBuf,
     window: Option<WindowHandle<Root>>,
+    opening: bool,
     _cleanup: Task<()>,
 }
 
@@ -43,6 +44,7 @@ pub(crate) fn init(directory: PathBuf, cx: &mut App) {
     cx.set_global(LogWindow {
         directory,
         window: None,
+        opening: false,
         _cleanup: cleanup,
     });
 }
@@ -72,15 +74,26 @@ pub(crate) fn open(cx: &mut App) {
             window_min_size: Some(size(px(640.), px(360.))),
             ..TitleBar::window_options()
         };
-        match cx.open_window(options, |window, cx| {
+        if std::mem::replace(&mut cx.global_mut::<LogWindow>().opening, true) {
+            return;
+        }
+        let opened = cx.open_window(options, move |window, cx| {
             crate::i18n::window_title("Beacon — App logs", window, cx);
             let view = cx.new(|cx| AppLogs::new(directory, window, cx));
             window.activate_window();
             cx.new(|cx| Root::new(view, window, cx))
-        }) {
-            Ok(handle) => cx.global_mut::<LogWindow>().window = Some(handle),
-            Err(error) => tracing::error!(%error, "could not open app logs window"),
-        }
+        });
+        cx.spawn(async move |cx| {
+            let result = opened.await;
+            cx.update(|cx| {
+                cx.global_mut::<LogWindow>().opening = false;
+                match result {
+                    Ok(handle) => cx.global_mut::<LogWindow>().window = Some(handle),
+                    Err(error) => tracing::error!(%error, "could not open app logs window"),
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -495,6 +508,7 @@ impl Render for AppLogs {
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     #[::core::prelude::v1::test]
@@ -521,7 +535,7 @@ mod tests {
     fn horizontal_scrollbar_reaches_the_longest_line_even_when_it_is_offscreen() {
         let cx = &mut crate::feature_test_support::context();
         let directory = tempfile::tempdir().unwrap();
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -531,7 +545,7 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         let mut view = AppLogs::new(directory.path().to_owned(), window, cx);
@@ -553,7 +567,6 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);

@@ -341,6 +341,7 @@ impl Render for JobActions {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
 
@@ -352,8 +353,8 @@ mod integration_tests {
         session: Arc<ClusterSession>,
         operation: Operation,
     ) -> (AnyWindowHandle, Entity<JobActions>) {
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     JobActions::new(
@@ -367,7 +368,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         (window, view)
     }
@@ -458,8 +458,8 @@ mod integration_tests {
         let cx = &mut support::context();
         let original = json!({"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"completed","namespace":"default","uid":"old-uid","resourceVersion":"3","labels":{"batch.kubernetes.io/job-name":"completed"}},"spec":{"selector":{"matchLabels":{"batch.kubernetes.io/controller-uid":"old-uid"}},"template":{"metadata":{"labels":{"batch.kubernetes.io/controller-uid":"old-uid","app":"worker"}},"spec":{"restartPolicy":"Never","containers":[{"name":"app","image":"busybox"}]}}},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}});
         let (fixture, session) = support::fixture(cx, "rerun-job-ui", vec![original.clone()]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     JobActions::new(
@@ -473,7 +473,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| view.read_with(cx, |view, _| view.plan.is_some()));
         cx.update_window(window, |_, window, cx| {

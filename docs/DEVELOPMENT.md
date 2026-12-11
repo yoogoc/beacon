@@ -4,7 +4,7 @@
 
 ## 构建环境
 
-仓库的 `rust-toolchain.toml` 固定 Rust 1.98，包含 rustfmt 与 Clippy。
+仓库的 `rust-toolchain.toml` 固定 Rust 1.100.0，包含 rustfmt 与 Clippy。
 使用 rustup 时，进入仓库后会按该配置选择工具链。
 
 | 平台 | 系统依赖 |
@@ -127,14 +127,8 @@ GPUI 视图在前台线程更新。`beacon-ui/src/bridge.rs` 桥接两个执行�
 
 ## 依赖与打包
 
-`gpui-kit` 固定到上游提交 `67265a36e260ffe03c5aaebdcd8d654dbf892eab`（正式版 0.7.3），
-统一引入 GPUI、组件和图标，并默认启用 `gpui-fast` 后端。
-该版本支持 `gpui-fast`，使用固定发布提交并保留 Cargo.lock；
-`tree-sitter-yaml` 继续提供 YAML 高亮。升级时应一起检查这些 API。
-`vendor/gpui-base` 基于该提交，保留 YAML 初始折叠补丁，并修正折叠后的滚动高度；来源与测试命令见
-[BEACON-PATCHES.md](../vendor/gpui-base/BEACON-PATCHES.md)。
-
-目前锁定的 GPUI Fast 版本为 0.1.7，对应 gpui-pre 0.3.9。此前 0.1.5 在重定位
+Beacon 使用 GPUI Kit 上游提交 [`87be3e5d`](https://github.com/longbridge/gpui-kit/commit/87be3e5d4378743fe1880587c22800a93be1d9f6)，其中包含折叠后的滚动高度修复和加载文档时的初始折叠 API。
+资源表使用上游 DataTable，运行时使用 GPUI Fast 0.1.22。此前 0.1.5 在重定位
 retained paint range 时出现过 `attempt to subtract with overflow`，仅在标签页切换
 时刷新窗口不足以规避。升级后继续保留规避措施：启动日志线程和 GPUI 之前，
 默认设置 `GPUI_VIEW_RETENTION=0`，

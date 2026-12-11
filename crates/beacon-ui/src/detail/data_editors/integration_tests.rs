@@ -1,4 +1,5 @@
 use super::*;
+use crate::feature_test_support::OpenTestWindow as _;
 use crate::{data_syntax::Format, feature_test_support as support};
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
@@ -683,7 +684,8 @@ fn open_width(
     let mut object: DynamicObject = serde_json::from_value(object).unwrap();
     object.types = None;
     let object = Arc::new(object);
-    cx.update(|cx| {
+    let resource_kind = Arc::new(support::kind("", kind, plural));
+    cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -693,23 +695,16 @@ fn open_width(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
-                    let mut view = DetailView::new(
-                        session,
-                        Arc::new(support::kind("", kind, plural)),
-                        object,
-                        None,
-                        window,
-                        cx,
-                    );
+                    let mut view =
+                        DetailView::new(session, resource_kind, object, None, window, cx);
                     view.select(DetailTab::Overview, window, cx);
                     view
                 })
             },
         )
-        .unwrap()
     })
 }
 

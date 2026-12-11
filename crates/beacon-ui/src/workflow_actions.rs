@@ -786,6 +786,7 @@ impl Render for WorkflowActions {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     use std::sync::Mutex;
@@ -798,13 +799,13 @@ mod integration_tests {
     fn open(
         cx: &mut TestAppContext,
         session: Arc<ClusterSession>,
-        kind: &str,
-        target: &str,
-        uid: &str,
+        kind: &'static str,
+        target: &'static str,
+        uid: &'static str,
         action: Action,
     ) -> (AnyWindowHandle, Entity<WorkflowActions>) {
-        cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     WorkflowActions::new(
@@ -826,7 +827,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         })
     }
     #[::core::prelude::v1::test]

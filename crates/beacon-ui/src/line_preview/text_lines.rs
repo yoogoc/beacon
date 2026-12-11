@@ -110,6 +110,7 @@ impl Render for TextLines {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     #[::core::prelude::v1::test]
@@ -120,7 +121,7 @@ mod tests {
         let text = (0..5000)
             .map(|id| format!("{{\"id\":{id},\"ready\":true}}\n"))
             .collect::<String>();
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -130,12 +131,11 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     TextLines::new(cx)
                 },
             )
-            .unwrap()
         });
         view.update(cx, |view, cx| view.set_text(&text, cx));
         let preview = view.read_with(cx, |view, _| view.preview.clone());

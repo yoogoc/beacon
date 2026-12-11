@@ -12,6 +12,7 @@
 //! costs a view and nothing else.
 
 use crate::scroll::OverflowScrollbars as _;
+use crate::shortcuts::platform_key;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
@@ -34,7 +35,7 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Root, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -177,27 +178,38 @@ pub fn init(log_directory: PathBuf, cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.defer(request_app_quit));
 
     rebuild_menus(cx);
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
-    };
 
     cx.bind_keys([
         KeyBinding::new("f1", OpenShortcuts, None),
-        KeyBinding::new(&format!("{modifier}-,"), OpenSettings, None),
-        KeyBinding::new(&format!("{modifier}-q"), Quit, None),
-        KeyBinding::new(&format!("{modifier}-k"), TogglePalette, None),
-        KeyBinding::new(&format!("{modifier}-shift-f"), GlobalSearch, None),
-        KeyBinding::new(&format!("{modifier}-shift-l"), OpenAppLogs, None),
-        KeyBinding::new(&format!("{modifier}-t"), NewTab, None),
-        KeyBinding::new(&format!("{modifier}-w"), CloseTab, None),
+        KeyBinding::new(platform_key("cmd-,", "ctrl-,"), OpenSettings, None),
+        KeyBinding::new(platform_key("cmd-q", "ctrl-q"), Quit, None),
+        KeyBinding::new(platform_key("cmd-k", "ctrl-k"), TogglePalette, None),
+        KeyBinding::new(
+            platform_key("cmd-shift-f", "ctrl-shift-f"),
+            GlobalSearch,
+            None,
+        ),
+        KeyBinding::new(
+            platform_key("cmd-shift-l", "ctrl-shift-l"),
+            OpenAppLogs,
+            None,
+        ),
+        KeyBinding::new(platform_key("cmd-t", "ctrl-t"), NewTab, None),
+        KeyBinding::new(platform_key("cmd-w", "ctrl-w"), CloseTab, None),
         // Not `cmd-shift-[` and friends: ctrl-tab is the one pair that means
         // the same thing on all three platforms.
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new(&format!("{modifier}-alt-right"), SplitRight, None),
-        KeyBinding::new(&format!("{modifier}-alt-down"), SplitDown, None),
+        KeyBinding::new(
+            platform_key("cmd-alt-right", "ctrl-alt-right"),
+            SplitRight,
+            None,
+        ),
+        KeyBinding::new(
+            platform_key("cmd-alt-down", "ctrl-alt-down"),
+            SplitDown,
+            None,
+        ),
         // The one key here that is *not* global. Escape belongs to whatever
         // has focus -- a shell, a search box -- and only reaches the cluster
         // view when nothing nearer wanted it.
@@ -1473,38 +1485,34 @@ impl BeaconApp {
                     cx,
                 )
             });
-        cx.defer(move |cx| {
-            let mut destination = None;
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(560.), px(400.))),
-                    ..TitleBar::window_options()
-                },
-                |window, cx| {
-                    crate::i18n::window_title("Beacon — Detached workspace", window, cx);
-                    let app = cx.new(|cx| Self::new_workspace(false, window, cx));
-                    destination = Some(app.clone());
-                    cx.new(|cx| Root::new(app, window, cx))
-                },
-            );
-            match (opened, destination) {
-                (Ok(handle), Some(destination)) => {
-                    let target = TabDropTarget {
-                        window: destination.entity_id(),
-                        pane: 0,
-                        before: None,
-                        split: None,
-                    };
-                    Self::transfer_tab(source, source_handle, id, target, cx);
-                    if destination.read(cx).tabs.is_empty() {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    }
+        let opened = gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(560.), px(400.))),
+                ..TitleBar::window_options()
+            },
+            cx,
+            |window, cx| {
+                crate::i18n::window_title("Beacon — Detached workspace", window, cx);
+                cx.new(|cx| Self::new_workspace(false, window, cx))
+            },
+        );
+        cx.spawn(async move |_, cx| match opened.await {
+            Ok((handle, destination)) => cx.update(|cx| {
+                let target = TabDropTarget {
+                    window: destination.entity_id(),
+                    pane: 0,
+                    before: None,
+                    split: None,
+                };
+                Self::transfer_tab(source, source_handle, id, target, cx);
+                if destination.read(cx).tabs.is_empty() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
-                (Err(error), _) => tracing::error!(%error, "could not detach tab"),
-                _ => {}
-            }
-        });
+            }),
+            Err(error) => tracing::error!(%error, "could not detach tab"),
+        })
+        .detach();
     }
 
     /// Two sequential window updates make the transfer atomic for tab ownership.
@@ -1826,8 +1834,9 @@ impl BeaconApp {
     fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let origin = window.window_handle();
         let app = cx.entity().downgrade();
-        cx.defer(move |cx| match crate::global_search::open(cx) {
-            Ok(search) => {
+        let opened = crate::global_search::open(cx);
+        cx.spawn(async move |_, cx| match opened.await {
+            Ok((_, search)) => cx.update(|cx| {
                 cx.subscribe(
                     &search,
                     move |_, event: &crate::global_search::OpenRequested, cx| {
@@ -1863,9 +1872,10 @@ impl BeaconApp {
                     },
                 )
                 .detach();
-            }
+            }),
             Err(error) => tracing::error!(%error,"could not open global search"),
-        });
+        })
+        .detach();
     }
 
     /// Opens the palette, or closes it if it is already open.
@@ -3556,6 +3566,7 @@ mod window_state_tests;
 mod rendering_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     #[::core::prelude::v1::test]
@@ -3574,14 +3585,14 @@ mod rendering_tests {
             });
             crate::updates::init(cx);
         });
-        let window = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                window.set_view_retention(false);
-                cx.new(|cx| BeaconApp::new(window, cx))
+        let window = cx
+            .open_test_window(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    window.set_view_retention(false);
+                    cx.new(|cx| BeaconApp::new(window, cx))
+                })
             })
-            .unwrap()
-            .0
-        });
+            .0;
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("open-updates").is_none());
@@ -3700,8 +3711,9 @@ mod rendering_tests {
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
         let (fixture, session) = support::fixture(cx, "overview-navigation", vec![]);
-        let (window, app) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, app) = cx.open_test_window(|cx| {
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
@@ -3715,7 +3727,6 @@ mod rendering_tests {
                     app
                 })
             })
-            .unwrap()
         });
         support::render_until(cx, window, |window| {
             window.find("overview-stat-Nodes").visible()
@@ -3835,14 +3846,13 @@ mod rendering_tests {
         });
         let windows: Vec<_> = (0..2)
             .map(|_| {
-                cx.update(|cx| {
-                    gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.open_test_window(|cx| {
+                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                         window.set_view_retention(false);
                         cx.new(|cx| BeaconApp::new(window, cx))
                     })
-                    .unwrap()
-                    .0
                 })
+                .0
             })
             .collect();
         for window in &windows {
@@ -3937,14 +3947,14 @@ mod rendering_tests {
         let cx = &mut support::context();
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
-        let window = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                window.set_view_retention(false);
-                cx.new(|_| MenuProbe)
+        let window = cx
+            .open_test_window(|cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    window.set_view_retention(false);
+                    cx.new(|_| MenuProbe)
+                })
             })
-            .unwrap()
-            .0
-        });
+            .0;
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.click("view-menu", cx);
@@ -3981,8 +3991,8 @@ mod rendering_tests {
         let cx = &mut support::context();
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
-        let (window, app) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, app) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
@@ -3990,13 +4000,8 @@ mod rendering_tests {
                     app
                 })
             })
-            .unwrap()
         });
-        let shortcut = if cfg!(target_os = "macos") {
-            "cmd-w"
-        } else {
-            "ctrl-w"
-        };
+        let shortcut = platform_key("cmd-w", "ctrl-w");
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             window.press(shortcut, cx);
@@ -4043,8 +4048,9 @@ mod rendering_tests {
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
         let (_fixture, session) = support::fixture(cx, "quit-fixture", vec![]);
-        let (window, app) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, app) = cx.open_test_window(|cx| {
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
@@ -4062,7 +4068,6 @@ mod rendering_tests {
                     app
                 })
             })
-            .unwrap()
         });
         let original = app.read_with(cx, |app, _| app.view(0).unwrap().entity_id());
         let auxiliary = support::window(cx);
@@ -4087,14 +4092,7 @@ mod rendering_tests {
         cx.update_window(window, |_, window, cx| {
             app.update(cx, |app, cx| app.focus.focus(window, cx));
             window.render_frame(cx);
-            window.press(
-                if cfg!(target_os = "macos") {
-                    "cmd-w"
-                } else {
-                    "ctrl-w"
-                },
-                cx,
-            );
+            window.press(platform_key("cmd-w", "ctrl-w"), cx);
         })
         .unwrap();
         assert!(app.read_with(cx, |app, _| app.tabs.is_empty() && !app.quit_prompt_open));
@@ -4106,8 +4104,8 @@ mod rendering_tests {
         let cx = &mut support::context();
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
-        let (window, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, _) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
@@ -4115,7 +4113,6 @@ mod rendering_tests {
                     app
                 })
             })
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -4136,6 +4133,7 @@ mod file_workspace_tests {
     use super::*;
     use crate::bridge::Bridge;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use beacon_kube::test_support::{FileFixture, Fixture};
 
     #[::core::prelude::v1::test]
@@ -4161,8 +4159,10 @@ mod file_workspace_tests {
         });
         let object: Arc<beacon_kube::DynamicObject> =
             Arc::new(serde_json::from_value(pod).unwrap());
-        let (window, app) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, app) = cx.open_test_window(|cx| {
+            let session = session.clone();
+            let object = object.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
@@ -4185,7 +4185,6 @@ mod file_workspace_tests {
                     app
                 })
             })
-            .unwrap()
         });
         let first_id = app.read_with(cx, |a, _| a.tabs[0].id);
         support::settle(cx, |cx| {

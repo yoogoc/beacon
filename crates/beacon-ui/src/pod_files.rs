@@ -954,6 +954,7 @@ impl Render for FilePrompt {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use beacon_kube::{
         ClusterId,
         test_support::{FileFixture, Fixture},
@@ -1013,7 +1014,7 @@ mod integration_tests {
             (fixture, session)
         });
         let object = Arc::new(serde_json::from_value(pod).unwrap());
-        let (window, pane) = cx.update(|cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1032,7 +1033,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         let view = pane.read_with(cx, |pane, _| pane.view.clone());
         support::settle(cx, |cx| view.read_with(cx, |v, _| !v.busy));
@@ -1465,6 +1465,7 @@ mod integration_tests {
 mod readonly_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     #[::core::prelude::v1::test]
     fn mounted_and_truncated_text_previews_cannot_be_edited() {
@@ -1490,12 +1491,12 @@ mod readonly_tests {
             (fixture, session)
         });
         let object = Arc::new(serde_json::from_value(pod).unwrap());
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
                 w.set_view_retention(false);
                 cx.new(|cx| FilesView::new(session.clone(), object, w, cx))
             })
-            .unwrap()
         });
         support::settle(cx, |cx| view.read_with(cx, |v, _| !v.busy));
         view.read_with(cx, |view, cx| {

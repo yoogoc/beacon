@@ -117,18 +117,14 @@ pub(crate) fn open(
         size(px(760.), px(800.)),
         cx,
     );
-    cx.defer(move |cx| {
-        if let Err(error) = open_window(source, selections, bounds, cx) {
-            tracing::error!(%error,"could not open resource transfer");
-        }
-    });
+    open_window(source, selections, bounds, cx).detach_and_log_err(cx);
 }
 fn open_window(
     source: Arc<ClusterSession>,
     selections: Vec<Selection>,
     bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<TransferView>)> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<TransferView>)>> {
     gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -228,33 +224,30 @@ impl TransferView {
             size(px(1000.), px(720.)),
             cx,
         );
-        cx.defer(move |cx| {
-            if let Err(error) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    crate::i18n::window_title("Transfer destination", window, cx);
-                    cx.new(|cx| {
-                        let mut view = crate::ClusterView::new(
-                            session,
-                            namespace,
-                            Some(Arc::new(kind)),
-                            None,
-                            false,
-                            window,
-                            cx,
-                        );
-                        view.reveal(&reference, window, cx);
-                        view
-                    })
-                },
-            ) {
-                tracing::error!(%error,"could not show transfer destination");
-            }
-        });
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..TitleBar::window_options()
+            },
+            cx,
+            move |window, cx| {
+                crate::i18n::window_title("Transfer destination", window, cx);
+                cx.new(|cx| {
+                    let mut view = crate::ClusterView::new(
+                        session,
+                        namespace,
+                        Some(Arc::new(kind)),
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
+                    view.reveal(&reference, window, cx);
+                    view
+                })
+            },
+        )
+        .detach_and_log_err(cx);
     }
     fn new(
         source: Arc<ClusterSession>,

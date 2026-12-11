@@ -49,6 +49,7 @@ pub(crate) fn copy_item(label: &'static str, text: impl Into<SharedString>) -> P
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     struct CopyableMessage {
@@ -71,7 +72,7 @@ mod tests {
         }
     }
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<CopyableMessage>) {
-        cx.update(|cx| {
+        cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -81,12 +82,11 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|_| CopyableMessage { row_clicks: 0 })
                 },
             )
-            .unwrap()
         })
     }
     fn move_pointer(

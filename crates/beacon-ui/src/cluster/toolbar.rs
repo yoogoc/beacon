@@ -709,6 +709,7 @@ mod bulk_restart_tests;
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
 
@@ -741,7 +742,7 @@ mod integration_tests {
             "spec":{"containers":[{"name":"app","image":"busybox"}]},"status":{"phase":"Running"}
         })).collect());
         let gate = fixture.paginate("pods", 2);
-        let (window, pane) = cx.update(|cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -751,7 +752,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     let view = cx.new(|cx| {
                         ClusterView::new(
@@ -770,7 +771,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         let view = pane.read_with(cx, |pane, _| pane.view.clone());
         support::settle(cx, |cx| {
@@ -829,7 +829,7 @@ mod integration_tests {
         );
         let mut kind = support::kind("", "Secret", "secrets");
         kind.verbs.push("create".into());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -839,7 +839,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         ClusterView::new(
@@ -854,7 +854,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| view.counts(cx).0 == 80)
@@ -905,7 +904,7 @@ mod integration_tests {
         );
         let mut kind = support::kind("", "Secret", "secrets");
         kind.verbs.push("create".into());
-        let (window, pane) = cx.update(|cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -915,7 +914,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     let view = cx.new(|cx| {
                         ClusterView::new(
@@ -934,7 +933,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         let view = pane.read_with(cx, |pane, _| pane.view.clone());
         support::settle(cx, |cx| {
@@ -1133,7 +1131,7 @@ mod integration_tests {
                 json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"two","namespace":"default","uid":"two","resourceVersion":"1"},"type":"kubernetes.io/tls"}),
             ],
         );
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1143,7 +1141,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         ClusterView::new(
@@ -1158,7 +1156,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| view.counts(cx).0 == 2)
@@ -1250,7 +1247,7 @@ mod integration_tests {
                 json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"demo","namespace":"default","uid":"demo","resourceVersion":"1"},"type":"Opaque"}),
             ],
         );
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1260,7 +1257,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         ClusterView::new(
@@ -1275,7 +1272,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.namespace_names.len() == 2)

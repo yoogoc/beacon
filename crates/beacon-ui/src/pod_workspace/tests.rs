@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 
 fn pod(namespace: &str, name: &str, uid: &str) -> Arc<DynamicObject> {
@@ -26,19 +27,19 @@ fn retains_sessions_and_reuses_exact_pod_identity_in_split_view() {
             .map(|o| serde_json::to_value(o).unwrap())
             .collect(),
     );
-    let (handle, workspace) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (handle, workspace) = cx.open_test_window(|cx| {
+        let a = a.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
                 view.refresh(objects.clone(), None, cx);
-                view.open(a.clone(), None, PodToolTab::Logs, window, cx);
+                view.open(a, None, PodToolTab::Logs, window, cx);
                 view.open(b.clone(), None, PodToolTab::Logs, window, cx);
                 view.open(c.clone(), None, PodToolTab::Logs, window, cx);
                 view
             })
         })
-        .unwrap()
     });
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -91,7 +92,7 @@ fn search_pause_and_filters_are_independent_and_switching_does_not_reconnect() {
             .map(|o| serde_json::to_value(o).unwrap())
             .collect(),
     );
-    let (handle, workspace) = cx.update(|cx| {
+    let (handle, workspace) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -101,7 +102,7 @@ fn search_pause_and_filters_are_independent_and_switching_does_not_reconnect() {
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut view = PodWorkspace::new(session, window, cx);
@@ -111,7 +112,6 @@ fn search_pause_and_filters_are_independent_and_switching_does_not_reconnect() {
                 })
             },
         )
-        .unwrap()
     });
     support::render_until(cx, handle, |window| {
         window.try_find(("inspect-log", 0usize)).is_some()
@@ -215,8 +215,8 @@ fn pod_picker_search_enter_and_last_session_close() {
             .map(|o| serde_json::to_value(o).unwrap())
             .collect(),
     );
-    let (handle, workspace) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (handle, workspace) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
@@ -225,7 +225,6 @@ fn pod_picker_search_enter_and_last_session_close() {
                 view
             })
         })
-        .unwrap()
     });
     let closed = Rc::new(Cell::new(false));
     let observed = closed.clone();
@@ -273,8 +272,8 @@ fn closing_an_executing_session_can_be_cancelled_without_losing_other_tabs() {
             serde_json::to_value(&b).unwrap(),
         ],
     );
-    let (handle, workspace) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (handle, workspace) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
@@ -283,7 +282,6 @@ fn closing_an_executing_session_can_be_cancelled_without_losing_other_tabs() {
                 view
             })
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

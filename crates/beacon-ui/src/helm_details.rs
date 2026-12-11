@@ -160,18 +160,14 @@ pub(crate) fn open(
         size(px(1120.), px(760.)),
         cx,
     );
-    cx.defer(move |cx| {
-        if let Err(error) = open_window(session, identity, bounds, cx) {
-            tracing::error!(%error, "could not open Helm release details");
-        }
-    });
+    open_window(session, identity, bounds, cx).detach_and_log_err(cx);
 }
 fn open_window(
     session: Arc<ClusterSession>,
     identity: Identity,
     bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<HelmDetails>)> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<HelmDetails>)>> {
     let title = format!("Beacon — Helm · {} / {}", identity.namespace, identity.name);
     gpui_kit::open_window(
         WindowOptions {

@@ -16,7 +16,7 @@ Keep Kubernetes I/O on Tokio and view updates on the GPUI foreground thread. Use
 
 ## Build and run
 
-Run commands from the repository root. Rustup selects Rust 1.98 from `rust-toolchain.toml`. For native build dependencies, see the [development guide](docs/DEVELOPMENT.md).
+Run commands from the repository root. Rustup selects Rust 1.100.0 from `rust-toolchain.toml`. For native build dependencies, see the [development guide](docs/DEVELOPMENT.md).
 
 - `cargo build --locked --workspace --all-targets` builds all workspace targets.
 - `cargo run --locked -p beacon` launches the desktop app using your kubeconfig.

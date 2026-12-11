@@ -2,14 +2,13 @@
 resolver = "3"
 members = ["crates/*"]
 default-members = ["crates/beacon"]
-exclude = ["vendor/gpui-base"]
 
 [workspace.package]
 version = "1.4.70"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 license = "Apache-2.0"
-repository = "https://github.com/yoogo/beacon"
+repository = "https://github.com/yoogoc/beacon"
 
 [workspace.dependencies]
 beacon-columns = { path = "crates/beacon-columns" }
@@ -19,11 +18,8 @@ beacon-updater = { path = "crates/beacon-updater" }
 
 # UI. gpui-kit pins the matching GPUI release and re-exports gpui, gpui-base,
 # gpui-component and the default icon assets, so the UI lists one dependency.
-# GPUI's API still moves between patch releases -- keep this pinned and treat
-# an upgrade as its own task.
-# Pin the latest stable GPUI Kit release (0.7.3) and keep its GPUI Fast
-# backend enabled across Kit and the matching platform layers.
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "67265a36e260ffe03c5aaebdcd8d654dbf892eab", features = ["gpui-fast", "tree-sitter-yaml", "tree-sitter-toml", "tree-sitter-bash", "tree-sitter-html"] }
+# Pin the upstream revision that includes initial folding and folded scroll geometry.
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "87be3e5d4378743fe1880587c22800a93be1d9f6", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "tree-sitter-yaml", "tree-sitter-toml", "tree-sitter-bash", "tree-sitter-html"] }
 
 # Kubernetes. Default features already give us client + rustls-tls + ring;
 # rustls matters because it keeps the three CI targets free of an OpenSSL
@@ -81,8 +77,3 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
-
-# Preserve the initial-folds API on the matching GPUI Fast-compatible Base.
-# See vendor/gpui-base/BEACON-PATCHES.md for provenance and regression tests.
-[patch."https://github.com/longbridge/gpui-kit"]
-gpui-base = { path = "vendor/gpui-base" }

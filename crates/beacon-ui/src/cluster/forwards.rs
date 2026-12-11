@@ -120,6 +120,7 @@ impl ClusterView {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     #[::core::prelude::v1::test]
@@ -163,12 +164,13 @@ mod tests {
             )
             .unwrap()
         });
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
-                        session.clone(),
+                        session,
                         Some("default".into()),
                         None,
                         None,
@@ -178,7 +180,6 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |view, cx| view.show_mode(Mode::Forwards, window, cx));

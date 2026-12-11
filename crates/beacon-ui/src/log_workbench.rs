@@ -560,8 +560,9 @@ mod tests {
                 .child(div().flex_1().min_size_0().child(canvas))
         }
     }
+    use crate::feature_test_support::OpenTestWindow as _;
     fn pane(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Pane>) {
-        let (window, pane) = cx.update(|cx| gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(900.))))), ..Default::default() }, cx, |window, cx| {
+        let (window, pane) = cx.open_test_window(|cx| gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(900.))))), ..Default::default() }, cx, |window, cx| {
             window.set_view_retention(false);
             let display: Rc<RefCell<Display>> = Rc::default();
             let search = cx.new(|cx| InputState::new(window, cx));
@@ -572,7 +573,7 @@ mod tests {
                 display.borrow_mut().update_with(&logs, &Filter::default());
                 Pane { logs, display, controls, wrapped: ListState::new(3, ListAlignment::Top, px(300.)), scroll: UniformListScrollHandle::new(), widths: LogLineWidths::default(), requested: None, _subscription: subscription }
             })
-        }).unwrap());
+        }));
         (window, pane)
     }
     #[::core::prelude::v1::test]

@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/yoogoc/beacon/actions/workflows/ci.yml"><img src="https://github.com/yoogoc/beacon/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/Rust-1.98-F74C00?style=flat&logo=rust&logoColor=white" alt="Rust 1.98">
+  <img src="https://img.shields.io/badge/Rust-1.100.0-F74C00?style=flat&logo=rust&logoColor=white" alt="Rust 1.100.0">
   <img src="https://img.shields.io/badge/UI-GPUI-3B82F6?style=flat" alt="Built with GPUI">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/License-Apache--2.0-22C55E?style=flat" alt="License declared in Cargo: Apache-2.0"></a>
 </p>
@@ -126,7 +126,7 @@ Available artifacts depend on Release and Actions results. See [Packaging and di
 
 ### Run from source
 
-Install the Rust toolchain and platform build dependencies. The repository pins Rust 1.98 in `rust-toolchain.toml`.
+Install the Rust toolchain and platform build dependencies. The repository pins Rust 1.100.0 in `rust-toolchain.toml`.
 macOS requires Xcode Command Line Tools. Linux system dependencies and the Windows MSVC environment are described in the
 [developer guide (中文)](docs/DEVELOPMENT.md).
 
@@ -220,12 +220,12 @@ Configuration paths, proxy behavior, and Prometheus label requirements are cover
 
 ## Development
 
-Beacon uses GPUI Kit 0.7.3 with GPUI Fast 0.1.7, pinned to the upstream release
-commit. Automatic view retention stays disabled by default as a workaround for
+Beacon uses GPUI Kit 0.13.0 with GPUI Fast 0.1.22, pinned to upstream commit
+`87be3e5d`. Automatic view retention stays disabled by default as a workaround for
 paint-cache overflows observed in earlier GPUI Fast versions; layout and text
 optimizations remain enabled. YAML highlighting and
 initial field folding remain enabled. See the [development guide (中文)](docs/DEVELOPMENT.md#依赖与打包)
-for dependency pins, patch tests, and rendering diagnostics.
+for dependency pins, regression tests, and rendering diagnostics.
 
 ```sh
 cargo fmt --all -- --check

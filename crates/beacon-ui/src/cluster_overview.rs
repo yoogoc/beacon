@@ -710,6 +710,7 @@ impl Render for OverviewView {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
 
@@ -728,12 +729,11 @@ mod tests {
                 json!({"apiVersion":"v1","kind":"Event","metadata":{"name":"warning","namespace":"default","uid":"warning","resourceVersion":"1"},"type":"Warning","reason":"BackOff","message":"Fixture warning","lastTimestamp":beacon_columns::Timestamp::now().to_string(),"involvedObject":{"apiVersion":"v1","kind":"Pod","name":"api","namespace":"default"}}),
             ],
         );
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| OverviewView::new(session, window, cx))
             })
-            .unwrap()
         });
         support::settle(cx, |cx| view.read_with(cx, |v, _| v.data.is_some()));
         view.read_with(cx, |view, _| {

@@ -1036,6 +1036,7 @@ impl PreferencesView {
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     fn fixture(
@@ -1053,7 +1054,7 @@ mod tests {
             });
             settings::apply(None, cx);
         });
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -1063,12 +1064,11 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| PreferencesView::new(None, window, cx))
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             let fonts = view.read(cx).fonts.clone().unwrap();

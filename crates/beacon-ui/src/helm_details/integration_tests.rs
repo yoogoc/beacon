@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ fn inspector(
     cx: &mut TestAppContext,
     session: Arc<ClusterSession>,
 ) -> (AnyWindowHandle, Entity<HelmDetails>) {
-    cx.update(|cx| {
+    cx.open_test_window(|cx| {
         open_window(
             session,
             Identity {
@@ -30,7 +31,6 @@ fn inspector(
             Bounds::centered(None, size(px(1120.), px(760.)), cx),
             cx,
         )
-        .unwrap()
     })
 }
 fn settled(cx: &mut TestAppContext, view: &Entity<HelmDetails>) {
@@ -189,19 +189,20 @@ fn clicking_the_release_list_opens_an_independent_details_window() {
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
     let (_api, session) = support::fixture(cx, "helm-list-entry", vec![stored(1, "deployed")]);
-    let origin = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
-            cx.new(|cx| {
-                let mut view =
-                    crate::cluster::ClusterView::new(session, None, None, None, false, window, cx);
-                view.show_mode(crate::cluster::Mode::Releases, window, cx);
-                view
+    let origin = cx
+        .open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                window.set_view_retention(false);
+                cx.new(|cx| {
+                    let mut view = crate::cluster::ClusterView::new(
+                        session, None, None, None, false, window, cx,
+                    );
+                    view.show_mode(crate::cluster::Mode::Releases, window, cx);
+                    view
+                })
             })
         })
-        .unwrap()
-        .0
-    });
+        .0;
     support::render_until(cx, origin, |window| {
         window
             .try_find("helm-release-default-web")

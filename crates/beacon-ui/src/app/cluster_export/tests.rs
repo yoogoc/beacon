@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use beacon_kube::sources::{self, Source, SourceKind};
 use gpui_kit::test::TestWindowExt as _;
 
@@ -33,8 +34,8 @@ fn setup(
             state.catalog = Arc::new(catalog);
         })
     });
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -42,7 +43,6 @@ fn setup(
                 app
             })
         })
-        .unwrap()
     });
     (window, app, id)
 }

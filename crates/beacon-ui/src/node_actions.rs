@@ -766,6 +766,7 @@ impl Render for NodeActions {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     fn node() -> serde_json::Value {
@@ -779,8 +780,8 @@ mod integration_tests {
         session: Arc<ClusterSession>,
         operation: Operation,
     ) -> (AnyWindowHandle, Entity<NodeActions>) {
-        cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     NodeActions::new(
@@ -794,7 +795,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         })
     }
 

@@ -383,6 +383,7 @@ impl Render for RolloutView {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     #[::core::prelude::v1::test]
@@ -398,8 +399,8 @@ mod integration_tests {
         set["spec"]["template"]["spec"]["containers"][0]["image"] = json!("web:old");
         let (fixture, session) =
             support::fixture(cx, "rollout-fixture", vec![deployment.clone(), set]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     RolloutView::new(
@@ -411,7 +412,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| !view.loading && view.revisions.len() == 1)

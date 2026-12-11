@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 
 struct Pane {
@@ -62,9 +63,10 @@ fn scrolling_to_the_end_of_a_hover_preview_keeps_it_open() {
     let cx = &mut support::context();
     let dir = tempfile::tempdir().unwrap();
     support::workspace(cx, dir.path());
-    let (window, preview) = cx.update(|cx| {
-        let preview = LinePreview::new(cx);
-        let (window, _) = gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+    let preview = cx.update(LinePreview::new);
+    let (window, _) = cx.open_test_window(|cx| {
+        let preview = preview.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
             cx.new(|_| LastLine {
                 preview: preview.clone(),
                 raw: serde_json::json!({"items": (0..200).collect::<Vec<_>>()})
@@ -72,8 +74,6 @@ fn scrolling_to_the_end_of_a_hover_preview_keeps_it_open() {
                     .into(),
             })
         })
-        .unwrap();
-        (window, preview)
     });
     hover(cx, window, 0);
     cx.run_until_parked();
@@ -178,10 +178,10 @@ fn open_with_delay(
     width: f32,
     delay: Duration,
 ) -> (AnyWindowHandle, Entity<LinePreview>) {
-    cx.update(|cx| {
-        let preview = LinePreview::with_open_delay(delay, cx);
+    let preview = cx.update(|cx| LinePreview::with_open_delay(delay, cx));
+    let (window, _) = cx.open_test_window(|cx| {
         let child = preview.clone();
-        let (window, _) = gpui_kit::open_window(
+        gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),
@@ -195,9 +195,8 @@ fn open_with_delay(
                 cx.new(|_| Pane { preview: child })
             },
         )
-        .unwrap();
-        (window, preview)
-    })
+    });
+    (window, preview)
 }
 
 #[::core::prelude::v1::test]

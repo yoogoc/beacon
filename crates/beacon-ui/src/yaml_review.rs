@@ -383,7 +383,7 @@ mod rendering_tests {
                     "proposed YAML extends outside the viewer at {width}: {:?} / {viewport:?}",
                     new.bounds()
                 );
-                assert_eq!(new.label(), yaml.lines().nth(line));
+                assert_eq!(new.value(), yaml.lines().nth(line));
                 window.within(("new", line)).click(("line", line), cx);
                 window.press(
                     if cfg!(target_os = "macos") {

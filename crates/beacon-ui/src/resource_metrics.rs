@@ -794,6 +794,7 @@ impl Render for ResourceMetricsView {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::{Value, json};
     fn timestamp(offset: i64) -> String {
@@ -821,7 +822,7 @@ mod tests {
         support::workspace(cx, dir.path());
         let (fixture, session) =
             support::fixture(cx, "metrics-ui", vec![pod(), metrics(-20, "100m")]);
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -831,7 +832,7 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         ResourceMetricsView::new(
@@ -844,7 +845,6 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
         ready(cx, &view);
         view.read_with(cx, |view, _| {
@@ -934,7 +934,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         support::workspace(cx, dir.path());
         let (fixture, session) = support::fixture(cx, "metrics-detail-ui", vec![pod()]);
-        let (window, detail) = cx.update(|cx| {
+        let (window, detail) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -944,7 +944,7 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         crate::detail::DetailView::new(
@@ -958,7 +958,6 @@ mod tests {
                     })
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             detail.update(cx, |v, cx| {
@@ -997,8 +996,8 @@ mod tests {
                 json!({"apiVersion":"metrics.k8s.io/v1beta1","kind":"NodeMetrics","metadata":{"name":"worker"},"timestamp":timestamp(-15),"usage":{"cpu":"1","memory":"2Gi"}}),
             ],
         );
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ResourceMetricsView::new(
@@ -1010,7 +1009,6 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
         ready(cx, &view);
         view.read_with(cx, |v, _| {
@@ -1049,8 +1047,8 @@ mod tests {
                 .with_metrics_source(MetricsSource::Prometheus(config)),
             )
         });
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ResourceMetricsView::new(
@@ -1062,7 +1060,6 @@ mod tests {
                     )
                 })
             })
-            .unwrap()
         });
         ready(cx, &view);
         view.read_with(cx, |v, _| {

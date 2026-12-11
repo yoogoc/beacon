@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use crate::settings::{self, ContainerLayout};
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
@@ -12,7 +13,7 @@ fn open(
     cx: &mut TestAppContext,
     session: Arc<ClusterSession>,
 ) -> (AnyWindowHandle, Entity<DetailView>) {
-    cx.update(|cx| {
+    cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -22,7 +23,7 @@ fn open(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     DetailView::new(
@@ -36,7 +37,6 @@ fn open(
                 })
             },
         )
-        .unwrap()
     })
 }
 

@@ -119,7 +119,7 @@ impl TerminalView {
                                 .pb_2()
                                 .max_h(px(96.))
                                 .overflow_y_scrollbar()
-                                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(crate::copyable_text::copyable_text("shell-status", error)),
@@ -536,7 +536,7 @@ impl Render for TerminalView {
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-                    .on_scroll_wheel(cx.listener(|view, event, _, cx| view.wheel(event, cx)))
+                    .on_scroll(cx.listener(|view, event, _, cx| view.wheel(event, cx)))
                     .child({
                         let measured = self.measured.clone();
                         let grid_bounds = self.grid_bounds.clone();

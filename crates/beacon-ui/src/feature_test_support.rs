@@ -36,15 +36,32 @@ impl Render for Empty {
         div().size_full()
     }
 }
+pub(crate) trait OpenTestWindow {
+    fn open_test_window<T: 'static>(
+        &self,
+        open: impl FnOnce(&mut App) -> Task<anyhow::Result<T>>,
+    ) -> T;
+}
+
+impl OpenTestWindow for TestAppContext {
+    #[track_caller]
+    fn open_test_window<T: 'static>(
+        &self,
+        open: impl FnOnce(&mut App) -> Task<anyhow::Result<T>>,
+    ) -> T {
+        let opened = self.update(open);
+        self.foreground_executor().block_test(opened).unwrap()
+    }
+}
+
 pub(crate) fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|_| Empty)
         })
-        .unwrap()
-        .0
     })
+    .0
 }
 pub(crate) fn kind(group: &str, name: &str, plural: &str) -> Kind {
     Kind {
@@ -245,7 +262,7 @@ pub(crate) fn assert_outer_scrolls(
     for amount in [100_000., -60.] {
         let before = window.find(marker).bounds().origin.y;
         window.dispatch_event(
-            ScrollWheelEvent {
+            ScrollEvent {
                 position,
                 delta: ScrollDelta::Pixels(point(px(0.), px(amount))),
                 ..Default::default()

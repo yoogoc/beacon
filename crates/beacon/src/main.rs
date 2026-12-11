@@ -65,7 +65,7 @@ fn main() -> anyhow::Result<()> {
                     cx.new(|cx| Root::new(view, window, cx))
                 });
 
-                if let Err(err) = window {
+                if let Err(err) = window.await {
                     tracing::error!(%err, "could not open the main window");
                 }
             })

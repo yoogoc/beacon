@@ -349,6 +349,7 @@ impl PreferencesView {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     #[::core::prelude::v1::test]
@@ -356,7 +357,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let cx = &mut support::context();
         support::workspace(cx, directory.path());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -366,12 +367,11 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| PreferencesView::new(None, window, cx))
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);

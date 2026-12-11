@@ -556,6 +556,7 @@ impl Render for YamlAssistance {
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::component::input::Editor;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
@@ -576,7 +577,7 @@ mod tests {
         let cx = &mut support::context();
         let (_fixture, session) = support::fixture(cx, "schema-ui", vec![]);
         let resource = support::kind("apps", "Deployment", "deployments").resource;
-        let (window, pane) = cx.update(|cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -586,7 +587,7 @@ mod tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     let editor = cx.new(|cx| {
                         EditorState::new(window, cx)
@@ -598,7 +599,6 @@ mod tests {
                     cx.new(|_| Pane { editor, assistance })
                 },
             )
-            .unwrap()
         });
         let assistance = pane.read_with(cx, |pane, _| pane.assistance.clone());
         support::settle(cx, |cx| {

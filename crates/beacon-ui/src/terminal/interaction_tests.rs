@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use alacritty_terminal::grid::Scroll;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui_kit::InputEvent as _;
@@ -30,7 +31,8 @@ fn open_sized(
     cx.update(super::init);
     let (fixture, session) = support::fixture(cx, "terminal-interactions", vec![]);
     let (shell, input) = Session::for_testing();
-    let (window, terminal) = cx.update(|cx| {
+    let output = output.to_owned();
+    let (window, terminal) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -40,7 +42,7 @@ fn open_sized(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut view = TerminalView::new(
@@ -53,12 +55,11 @@ fn open_sized(
                     );
                     view.state = State::Running;
                     view.shell = Some(shell);
-                    view.feed(output, cx);
+                    view.feed(&output, cx);
                     view
                 })
             },
         )
-        .unwrap()
     });
     support::render_until(cx, window, |window| {
         window.try_find("terminal-grid").is_some()
@@ -569,7 +570,7 @@ fn tui_mouse_reporting_and_alternate_scroll_do_not_break_shift_selection() {
             assert!(input.try_recv().is_err());
             view.feed(b"\x1b[?1000l\x1b[?1049h\x1b[?1007h\x1b[?1h", cx);
             view.wheel(
-                &ScrollWheelEvent {
+                &ScrollEvent {
                     delta: ScrollDelta::Lines(point(0., 1.)),
                     ..Default::default()
                 },

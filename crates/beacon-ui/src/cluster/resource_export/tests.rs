@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use beacon_kube::test_support::Fixture;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ fn open(
     objects: Vec<Value>,
 ) -> (Fixture, AnyWindowHandle, Entity<ClusterView>) {
     let (fixture, session) = support::fixture(cx, "resource-export", objects);
-    let (window, view) = cx.update(|cx| {
+    let (window, view) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -22,7 +23,7 @@ fn open(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -37,7 +38,6 @@ fn open(
                 })
             },
         )
-        .unwrap()
     });
     support::settle(cx, |cx| {
         view.read_with(cx, |view, cx| view.counts(cx).0 > 0)

@@ -310,6 +310,7 @@ fn render_pods_content(
 #[cfg(all(test, feature = "ui-tests"))]
 mod rendering_tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
 
     // Exercise the nested, independently refreshed Pod table without a live cluster.
@@ -367,8 +368,8 @@ mod rendering_tests {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (window, tabs) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, tabs) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(retained_views);
                 let table = cx.new(|cx| {
                     crate::i18n::table(
@@ -396,7 +397,6 @@ mod rendering_tests {
                     pods: false,
                 })
             })
-            .unwrap()
         });
         let table = tabs.read_with(cx, |tabs, cx| tabs.pane.read(cx).table.clone());
         let draw = |cx: &mut TestAppContext| {

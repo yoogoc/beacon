@@ -36,6 +36,7 @@ struct Windows {
     application: Option<WindowHandle<Root>>,
     clusters: BTreeMap<String, WindowHandle<Root>>,
     fonts: Option<Entity<FontFamilies>>,
+    opening: BTreeMap<Option<ClusterId>, Option<Section>>,
 }
 impl Global for Windows {}
 
@@ -120,7 +121,27 @@ fn open_section(id: Option<ClusterId>, section: Option<Section>, cx: &mut App) {
             ..TitleBar::window_options()
         };
         let target = id.clone();
-        match cx.open_window(options, move |window, cx| {
+        let opening = &mut cx.global_mut::<Windows>().opening;
+        if let Some(pending) = opening.get_mut(&id) {
+            if section.is_some() {
+                *pending = section;
+            }
+            return;
+        }
+        opening.insert(id.clone(), section);
+        let opened = cx.open_window(options, move |window, cx| {
+            let windows = cx.global_mut::<Windows>();
+            let section = windows.opening.remove(&target).flatten();
+            let handle = window
+                .window_handle()
+                .downcast::<Root>()
+                .expect("preferences root");
+            match &target {
+                Some(id) => {
+                    windows.clusters.insert(id.to_string(), handle);
+                }
+                None => windows.application = Some(handle),
+            }
             let view = cx.new(|cx| {
                 let mut view = PreferencesView::new(target, window, cx);
                 if let Some(section) = section {
@@ -131,17 +152,16 @@ fn open_section(id: Option<ClusterId>, section: Option<Section>, cx: &mut App) {
             crate::i18n::window_title(view.read(cx).title(), window, cx);
             window.activate_window();
             cx.new(|cx| Root::new(view, window, cx))
-        }) {
-            Ok(handle) => match id {
-                Some(id) => {
-                    cx.global_mut::<Windows>()
-                        .clusters
-                        .insert(id.to_string(), handle);
-                }
-                None => cx.global_mut::<Windows>().application = Some(handle),
-            },
-            Err(error) => tracing::error!(%error,"could not open preferences"),
-        }
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                cx.update(|cx| {
+                    cx.global_mut::<Windows>().opening.remove(&id);
+                });
+                tracing::error!(%error, "could not open preferences");
+            }
+        })
+        .detach();
     });
 }
 fn input(
@@ -2047,6 +2067,7 @@ fn import_icon(path: PathBuf, directory: PathBuf) -> Result<PathBuf, String> {
 #[cfg(all(test, feature = "ui-tests"))]
 mod update_tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use crate::updates::Status;
     use beacon_updater::{Asset, Format, Release};
     use gpui_kit::test::TestWindowExt as _;
@@ -2071,7 +2092,7 @@ mod update_tests {
                 });
             });
         });
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2081,7 +2102,7 @@ mod update_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         let mut view = PreferencesView::new(None, window, cx);
@@ -2091,7 +2112,6 @@ mod update_tests {
                     })
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -2156,12 +2176,11 @@ mod update_tests {
             crate::Bridge::init(cx).unwrap();
             crate::updates::init(cx);
         });
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| PreferencesView::new(None, window, cx))
             })
-            .unwrap()
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
@@ -2393,12 +2412,11 @@ mod update_tests {
         let directory = tempfile::tempdir().unwrap();
         let cx = &mut TestAppContext::single();
         setup(cx, directory.path());
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| PreferencesView::new(None, window, cx))
             })
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.resize(size(px(880.), px(850.)));
@@ -2448,7 +2466,8 @@ mod update_tests {
         let cx = &mut TestAppContext::single();
         setup(cx, directory.path());
         let id = ClusterId::new("test-cluster");
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            let id = id.clone();
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -2458,12 +2477,11 @@ mod update_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
-                    cx.new(|cx| PreferencesView::new(Some(id.clone()), window, cx))
+                    cx.new(|cx| PreferencesView::new(Some(id), window, cx))
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -2560,7 +2578,7 @@ mod update_tests {
         let directory = tempfile::tempdir().unwrap();
         let cx = &mut TestAppContext::single();
         setup(cx, directory.path());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -2570,12 +2588,11 @@ mod update_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| PreferencesView::new(None, window, cx))
                 },
             )
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             let fonts = view.read(cx).fonts.clone().unwrap();

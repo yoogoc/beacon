@@ -170,7 +170,7 @@ impl SourceEditor {
                     .border_color(cx.theme().border)
                     .overflow_hidden()
                     // Keep wheel events inside this list at its scroll boundaries.
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .when(self.files.is_empty(), |panel| {
                         panel.child(
                             v_flex()

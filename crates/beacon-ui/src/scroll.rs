@@ -81,15 +81,6 @@ impl<E: Element + StatefulInteractiveElement> StatefulInteractiveElement for Scr
         self
     }
 }
-impl<E> IntoElement for ScrollArea<E>
-where
-    E: Element + StatefulInteractiveElement + Styled + ParentElement,
-{
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl<E> Element for ScrollArea<E>
 where
     E: Element + StatefulInteractiveElement + Styled + ParentElement,
@@ -182,6 +173,7 @@ where
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::test::TestWindowExt as _;
 
@@ -218,7 +210,7 @@ mod tests {
         for retained in [false, true] {
             for supplied in [false, true] {
                 let cx = &mut crate::feature_test_support::context();
-                let (window, view) = cx.update(|cx| {
+                let (window, view) = cx.open_test_window(|cx| {
                     gpui_kit::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -228,7 +220,7 @@ mod tests {
                             ..Default::default()
                         },
                         cx,
-                        |window, cx| {
+                        move |window, cx| {
                             window.set_view_retention(retained);
                             cx.new(|_| OverflowView {
                                 handle: ScrollHandle::new(),
@@ -236,7 +228,6 @@ mod tests {
                             })
                         },
                     )
-                    .unwrap()
                 });
                 cx.update_window(window, |_, window, cx| {
                     window.render_frame(cx);

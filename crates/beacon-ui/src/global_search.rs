@@ -458,9 +458,8 @@ impl Render for GlobalSearch {
                 .when(!self.visible.is_empty(),|view|view.child(list(self.list.clone(),cx.processor(|view,row,_,cx|view.render_row(row,cx))).size_full())))
     }
 }
-pub(crate) fn open(cx: &mut App) -> anyhow::Result<Entity<GlobalSearch>> {
-    let mut child = None;
-    cx.open_window(
+pub(crate) fn open(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<GlobalSearch>)>> {
+    gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -470,22 +469,22 @@ pub(crate) fn open(cx: &mut App) -> anyhow::Result<Entity<GlobalSearch>> {
             window_min_size: Some(size(px(620.), px(400.))),
             ..TitleBar::window_options()
         },
+        cx,
         |window, cx| {
             crate::i18n::window_title("Beacon — Search & favorites", window, cx);
             let view = cx.new(|cx| GlobalSearch::new(window, cx));
-            let root = cx.new(|cx| gpui_kit::component::Root::new(view.clone(), window, cx));
-            child = Some(view);
+
             window.activate_window();
-            root
+            view
         },
-    )?;
-    Ok(child.expect("window builder supplies the search view"))
+    )
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     #[::core::prelude::v1::test]
@@ -513,12 +512,11 @@ mod tests {
                     connections.sessions.insert(b.id().clone(), b.clone());
                 });
         });
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| GlobalSearch::new(window, cx))
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| !view.loading && view.visible.len() == 3)
@@ -633,12 +631,11 @@ mod tests {
         let cx = &mut support::context();
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| GlobalSearch::new(window, cx))
             })
-            .unwrap()
         });
         assert!(!view.read_with(cx, |view, _| view.loading));
         assert!(cx.read(|cx| {

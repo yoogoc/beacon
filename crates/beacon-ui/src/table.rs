@@ -63,7 +63,17 @@ pub(crate) fn view(table: &Entity<TableState<ResourceTable>>, cx: &App) -> AnyEl
 
 fn with_horizontal_scrollbar(table: &Entity<TableState<ResourceTable>>, cx: &App) -> AnyElement {
     let state = table.read(cx);
-    let (left_width, right_width) = state.pinned_widths();
+    let delegate = state.delegate();
+    let mut left_width = px(0.);
+    let mut right_width = px(0.);
+    for (index, column) in delegate.display_columns.iter().enumerate() {
+        let width = state.col_width(index).unwrap_or_default();
+        match delegate.column_pin(column.id(&delegate.column_ids)) {
+            ColumnPin::Left => left_width += width,
+            ColumnPin::Right => right_width += width,
+            ColumnPin::Unpinned => {}
+        }
+    }
     // Share the table's handle so dragging moves the header and virtual rows
     // together. A separate footer keeps the last row clear of the thumb.
     v_flex()
@@ -1942,6 +1952,7 @@ mod rendering_tests {
     use super::*;
     use crate::data_table::TableEvent;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use std::{cell::Cell as Counter, rc::Rc};
 
@@ -1964,7 +1975,7 @@ mod rendering_tests {
     fn horizontal_scrollbar_reveals_offscreen_columns_and_tracks_window_resizes() {
         for retained in [false, true] {
             let cx = &mut support::context();
-            let (window, view) = cx.update(|cx| {
+            let (window, view) = cx.open_test_window(|cx| {
                 gpui_kit::open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1974,7 +1985,7 @@ mod rendering_tests {
                         ..Default::default()
                     },
                     cx,
-                    |window, cx| {
+                    move |window, cx| {
                         window.set_view_retention(retained);
                         let state = cx.new(|cx| {
                             let mut delegate = ResourceTable::new(ColumnSet {
@@ -1996,7 +2007,7 @@ mod rendering_tests {
                         });
                         cx.new(|_| ScrollableTable(state))
                     },
-                ).unwrap()
+                )
             });
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
@@ -2056,7 +2067,7 @@ mod rendering_tests {
             "spec":{"rules":[{"host":first_host}, {"host":second_host}, {"host":"*.dev"}], "tls":[{"hosts":[first_host]}]},
             "status":{"loadBalancer":{"ingress":[{"hostname":address}]}}
         })).unwrap());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2066,7 +2077,7 @@ mod rendering_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     let state = cx.new(|cx| {
                         let mut delegate = ResourceTable::new(ColumnSet::for_kind(
@@ -2080,7 +2091,6 @@ mod rendering_tests {
                     cx.new(|_| IngressTable(state))
                 },
             )
-            .unwrap()
         });
         let selections = Rc::new(Counter::new(0usize));
         let observe = selections.clone();

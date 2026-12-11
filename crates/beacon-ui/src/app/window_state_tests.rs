@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 
 #[::core::prelude::v1::test]
 fn window_state_restores_maximization_and_saves_only_the_main_window_at_shutdown() {
@@ -15,24 +16,24 @@ fn window_state_restores_maximization_and_saves_only_the_main_window_at_shutdown
         };
         assert_eq!(bounds.size, size(px(1000.), px(700.)));
     });
-    let main = cx.update(|cx| {
-        // TestWindow does not implement native maximization; use a windowed
-        // window here to exercise real bounds observers and the quit handler.
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            window.set_view_retention(false);
-            cx.new(|cx| BeaconApp::new(window, cx))
+    let main = cx
+        .open_test_window(|cx| {
+            // TestWindow does not implement native maximization; use a windowed
+            // window here to exercise real bounds observers and the quit handler.
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                window.set_view_retention(false);
+                cx.new(|cx| BeaconApp::new(window, cx))
+            })
         })
-        .unwrap()
-        .0
-    });
-    let detached = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            window.set_view_retention(false);
-            cx.new(|cx| BeaconApp::new_workspace(false, window, cx))
+        .0;
+    let detached = cx
+        .open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                window.set_view_retention(false);
+                cx.new(|cx| BeaconApp::new_workspace(false, window, cx))
+            })
         })
-        .unwrap()
-        .0
-    });
+        .0;
     cx.simulate_window_resize(main, size(px(1100.), px(750.)));
     cx.simulate_window_resize(detached, size(px(800.), px(600.)));
     cx.run_until_parked();

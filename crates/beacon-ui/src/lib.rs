@@ -3,6 +3,8 @@
 //! Everything here runs on the GPUI foreground thread. Nothing here may block:
 //! network work belongs to [`bridge::Bridge`], which owns the tokio runtime.
 
+extern crate gpui_kit as gpui;
+
 pub mod actions;
 mod activity;
 mod aggregate_logs;
@@ -24,8 +26,7 @@ mod context_sidebar;
 mod copyable_text;
 mod create;
 mod data_syntax;
-#[path = "../../../vendor/gpui-data-table/mod.rs"]
-pub mod data_table;
+pub use gpui_kit::component::table as data_table;
 mod debug_container;
 mod debug_stop;
 pub mod detail;

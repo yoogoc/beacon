@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 
@@ -16,7 +17,7 @@ fn open(
         .map(|name| json!({"apiVersion":"v1","kind":"Namespace","metadata":{"name":name,"uid":name,"resourceVersion":"1"}}))
         .chain([("api", "Running"), ("worker", "Pending")].into_iter().map(|(name, phase)| json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":name,"namespace":"default","uid":name,"resourceVersion":"1","labels":{"app":name,"tier":"backend"}},"spec":{"containers":[{"name":"app"}]},"status":{"phase":phase}}))).collect();
     let (fixture, session) = support::fixture(cx, "picker-enter", objects);
-    let (window, view) = cx.update(|cx| {
+    let (window, view) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -26,7 +27,7 @@ fn open(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -41,7 +42,6 @@ fn open(
                 })
             },
         )
-        .unwrap()
     });
     support::settle(cx, |cx| {
         view.read_with(cx, |view, cx| {

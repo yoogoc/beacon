@@ -436,7 +436,7 @@ impl PreferencesView {
                                 .test_support()
                                 .max_h(px(120.))
                                 .overflow_y_scrollbar()
-                                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
                                 .text_xs()
                                 .text_color(cx.theme().danger)
                                 .child(div().id("update-error-content").test_support().child(
@@ -496,7 +496,7 @@ impl PreferencesView {
                                     .test_support()
                                     .max_h(px(220.))
                                     .overflow_y_scrollbar()
-                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
                                     .child(div().id("update-notes-content").test_support().child(
                                         crate::copyable_text::copyable_text(
                                             "update-release-notes",

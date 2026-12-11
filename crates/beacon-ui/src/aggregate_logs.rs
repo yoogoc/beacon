@@ -76,9 +76,16 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Err(error) = open_window(session, namespaces, &selector, window, cx) {
-        window.push_notification(error.to_string(), cx);
-    }
+    let opened = open_window(session, namespaces, &selector, window, cx);
+    let parent = window.window_handle();
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            let _ = parent.update(cx, |_, window, cx| {
+                window.push_notification(error.to_string(), cx)
+            });
+        }
+    })
+    .detach();
 }
 
 fn open_window(
@@ -87,8 +94,11 @@ fn open_window(
     selector: &str,
     parent: &Window,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<AggregateLogs>)> {
-    let selector = LabelSelector::parse(selector).map_err(anyhow::Error::msg)?;
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<AggregateLogs>)>> {
+    let selector = match LabelSelector::parse(selector) {
+        Ok(selector) => selector,
+        Err(error) => return Task::ready(Err(anyhow::Error::msg(error))),
+    };
     let bounds = Bounds::centered(
         parent.display(cx).map(|display| display.id()),
         size(px(1160.), px(700.)),
@@ -812,12 +822,12 @@ mod integration_tests {
                 "spec":{"containers":[{"name":"main"}]},"status":{"containerStatuses":[{"name":"main","state":{"running":{}}}]}}));
         let (_fixture, session) = support::fixture(cx, "logs-picker", pods.to_vec());
         let parent = support::window(cx);
-        let (logs_window, view) = cx
+        let opened = cx
             .update_window(parent, |_, w, cx| {
                 open_window(session, vec![Some("team".into())], "", w, cx)
             })
-            .unwrap()
             .unwrap();
+        let (logs_window, view) = cx.foreground_executor().block_test(opened).unwrap();
         assert_ne!(parent, logs_window);
         support::settle(cx, |cx| {
             view.read_with(cx, |v, _| v.label_load.is_none() && v.streams.is_empty())
@@ -883,11 +893,12 @@ mod integration_tests {
         let pod = json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"default","uid":"aggregate-structured","labels":{"app":"web"}},"spec":{"containers":[{"name":"app"},{"name":"sidecar"}]},"status":{"containerStatuses":[{"name":"app","state":{"running":{}}},{"name":"sidecar","state":{"running":{}}}]}});
         let (fixture, session) = support::fixture(cx, "structured-aggregate", vec![pod]);
         let window = support::window(cx);
-        let (window, view) = cx
+        let opened = cx
             .update_window(window, |_, window, cx| {
-                open_window(session, vec![Some("default".into())], "app=web", window, cx).unwrap()
+                open_window(session, vec![Some("default".into())], "app=web", window, cx)
             })
             .unwrap();
+        let (window, view) = cx.foreground_executor().block_test(opened).unwrap();
         support::settle(cx, |cx| view.read_with(cx, |view, _| view.logs.len() == 2));
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |view, cx| { view.logs.extend(["[default/web:app] 2026-10-10T10:00:00Z {\"level\":\"error\",\"msg\":\"failed\"}", "[default/web:sidecar] 2026-10-10T10:00:01Z level=info msg=ready"].map(str::to_string)); view.update_display(cx); });
@@ -934,11 +945,12 @@ mod integration_tests {
         let pod = json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"web-1","namespace":"default","uid":"one","resourceVersion":"1","labels":{"app":"web"}},"spec":{"containers":[{"name":"app","image":"busybox"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","restartCount":0,"state":{"running":{}}}]}});
         let (fixture, session) = support::fixture(cx, "aggregate-fixture", vec![pod.clone()]);
         let window = support::window(cx);
-        let (window, view) = cx
+        let opened = cx
             .update_window(window, |_, window, cx| {
-                open_window(session, vec![Some("default".into())], "app=web", window, cx).unwrap()
+                open_window(session, vec![Some("default".into())], "app=web", window, cx)
             })
             .unwrap();
+        let (window, view) = cx.foreground_executor().block_test(opened).unwrap();
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.logs.len() == 1) && fixture.watchers() > 0
         });

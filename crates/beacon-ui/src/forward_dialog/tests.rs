@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 fn objects() -> Vec<serde_json::Value> {
@@ -14,12 +15,13 @@ fn forward_review_checks_ports_conflicts_then_starts_and_persists_without_automa
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
     let (_fixture, session) = support::fixture(cx, "forward-review", objects());
-    let (window, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, view) = cx.open_test_window(|cx| {
+        let session = session.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 ForwardDialog::new(
-                    session.clone(),
+                    session,
                     Target {
                         kind: beacon_kube::forward::TargetKind::Service,
                         namespace: "default".into(),
@@ -32,7 +34,6 @@ fn forward_review_checks_ports_conflicts_then_starts_and_persists_without_automa
                 )
             })
         })
-        .unwrap()
     });
     assert!(session.forwards().is_empty());
     // Opening the form now resolves the configured target automatically;
@@ -119,12 +120,13 @@ fn denied_forward_target_is_explained_before_opening_a_listener() {
     support::workspace(cx, directory.path());
     let (fixture, session) = support::fixture(cx, "forward-denied", objects());
     fixture.rules(json!([]));
-    let (window, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, view) = cx.open_test_window(|cx| {
+        let session = session.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 ForwardDialog::new(
-                    session.clone(),
+                    session,
                     Target {
                         kind: beacon_kube::forward::TargetKind::Service,
                         namespace: "default".into(),
@@ -137,7 +139,6 @@ fn denied_forward_target_is_explained_before_opening_a_listener() {
                 )
             })
         })
-        .unwrap()
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::feature_test_support::OpenTestWindow as _;
 use crate::{feature_test_support as support, i18n::Language};
 use gpui_kit::test::TestWindowExt as _;
 
@@ -6,7 +7,7 @@ fn window(
     cx: &mut TestAppContext,
     target: Option<ClusterId>,
 ) -> (AnyWindowHandle, Entity<PreferencesView>) {
-    cx.update(|cx| {
+    cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -16,14 +17,13 @@ fn window(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 let view = cx.new(|cx| PreferencesView::new(target, window, cx));
                 crate::i18n::window_title(view.read(cx).title(), window, cx);
                 view
             },
         )
-        .unwrap()
     })
 }
 
@@ -44,8 +44,8 @@ fn language_menu_updates_existing_windows_and_keeps_drafts_connections_and_layou
     support::workspace(cx, directory.path());
     let (fixture, session) = support::fixture(cx, "language-test", vec![]);
     let active = session.clone();
-    let (main, cluster) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (main, cluster) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 crate::cluster::ClusterView::new(
@@ -59,7 +59,6 @@ fn language_menu_updates_existing_windows_and_keeps_drafts_connections_and_layou
                 )
             })
         })
-        .unwrap()
     });
     support::settle(cx, |_| active.active_watches() > 0);
     let watches = active.active_watches();

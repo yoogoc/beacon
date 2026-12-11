@@ -1515,6 +1515,7 @@ impl Render for PodToolsView {
 #[cfg(all(test, feature = "ui-tests"))]
 mod rendering_tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::InputEvent as _;
     use gpui_kit::test::TestWindowExt as _;
 
@@ -1530,7 +1531,7 @@ mod rendering_tests {
         let mut pod = serde_json::json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"starting","namespace":"default","uid":"starting-logs"},"spec":{"containers":[{"name":"app"}]},"status":{"phase":"Pending","containerStatuses":[{"name":"app","restartCount":0,"state":{"waiting":{"reason":"ContainerCreating"}}}]}});
         let (fixture, session) = support::fixture(cx, "waiting-logs", vec![pod.clone()]);
         let object = Arc::new(serde_json::from_value(pod.clone()).unwrap());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),
@@ -1538,11 +1539,10 @@ mod rendering_tests {
                 ))),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.log_status == LogStatus::Waiting)
@@ -1595,12 +1595,11 @@ mod rendering_tests {
         let object = serde_json::json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"Save","namespace":"default","uid":"language-pod"},"spec":{"containers":[{"name":"app"}]}});
         let (_fixture, session) = support::fixture(cx, "language-logs", vec![object.clone()]);
         let object = Arc::new(serde_json::from_value(object).unwrap());
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (handle, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
-            .unwrap()
         });
         for (language, pause, previous) in [
             (Language::English, "Pause follow", "Previous"),
@@ -1656,13 +1655,12 @@ mod rendering_tests {
         let cx = &mut support::context();
         let object = serde_json::json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"demo","namespace":"default","uid":"history"},"spec":{"containers":[{"name":"app"}]}});
         let (_fixture, session) = support::fixture(cx, "history", vec![object.clone()]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 let object = Arc::new(serde_json::from_value(object).unwrap());
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.log_status == LogStatus::Ended)
@@ -1718,7 +1716,7 @@ mod rendering_tests {
         let object = serde_json::json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"demo","namespace":"default","uid":"hover-pod"},"spec":{"containers":[{"name":"app"}]}});
         let (_fixture, session) = support::fixture(cx, "hover-pod", vec![object.clone()]);
         let object = Arc::new(serde_json::from_value(object).unwrap());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1728,14 +1726,13 @@ mod rendering_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx)
                     })
                 },
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.log_status == LogStatus::Ended)
@@ -1856,7 +1853,7 @@ mod rendering_tests {
         let object = serde_json::json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"demo","namespace":"default","uid":"pod-log-demo"},"spec":{"containers":[{"name":"app"},{"name":"sidecar"}]}});
         let (fixture, session) = support::fixture(cx, "structured-pod", vec![object.clone()]);
         let object = Arc::new(serde_json::from_value(object).unwrap());
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -1866,14 +1863,13 @@ mod rendering_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx)
                     })
                 },
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| view.log_status == LogStatus::Ended)
@@ -1953,8 +1949,8 @@ mod rendering_tests {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (window, pane) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 let mut logs = LogBuffer::new();
                 logs.extend([
@@ -1974,7 +1970,6 @@ mod rendering_tests {
                     widths: LogLineWidths::default(),
                 })
             })
-            .unwrap()
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
@@ -2058,8 +2053,8 @@ mod rendering_tests {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (window, pane) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 let mut logs = LogBuffer::new();
                 logs.extend((0..5000).map(|index| format!("line {index}")));
@@ -2077,7 +2072,6 @@ mod rendering_tests {
                     widths: LogLineWidths::default(),
                 })
             })
-            .unwrap()
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| window.render_frame(cx))

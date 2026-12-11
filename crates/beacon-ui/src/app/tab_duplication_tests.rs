@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use crate::filters::Field;
 use crate::table::ResourceTable;
 use crate::table_preferences::FilterPreset;
@@ -33,8 +34,10 @@ fn duplicate_tab_menu_copies_the_clicked_tab_next_to_it_with_independent_filters
     table.set_field_filter(Field::PodStatus, Some("Running".into()));
     table.sort_by(0, ColumnSort::Descending);
     let expected = table.filter_preset(scope.clone());
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        let session = session.clone();
+        let filters = table.view_filters();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -48,9 +51,9 @@ fn duplicate_tab_menu_copies_the_clicked_tab_next_to_it_with_independent_filters
                     window,
                     cx,
                 );
-                app.cluster().unwrap().update(cx, |view, cx| {
-                    view.restore_filters(table.view_filters(), window, cx)
-                });
+                app.cluster()
+                    .unwrap()
+                    .update(cx, |view, cx| view.restore_filters(filters, window, cx));
                 app.open_kind(
                     session.id().clone(),
                     Some(Arc::new(support::kind("", "ConfigMap", "configmaps"))),
@@ -61,7 +64,6 @@ fn duplicate_tab_menu_copies_the_clicked_tab_next_to_it_with_independent_filters
                 app
             })
         })
-        .unwrap()
     });
     let (source, other, source_view) = app.read_with(cx, |app, _| {
         (app.tabs[0].id, app.tabs[1].id, app.view(0).unwrap())
@@ -86,7 +88,9 @@ fn duplicate_tab_menu_copies_the_clicked_tab_next_to_it_with_independent_filters
                 item.role() == Some(Role::MenuItem) && item.label() == Some("Duplicate tab")
             })
             .unwrap();
-        window.click(item.path().last().unwrap().clone(), cx);
+        window
+            .within("popup-menu")
+            .click(item.path().last().unwrap().clone(), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -132,8 +136,9 @@ fn duplicate_tab_stays_in_the_source_pane_and_keeps_overview_or_disconnected_sta
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
     let (_fixture, session) = support::fixture(cx, "duplicate-overview", vec![]);
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        let session = session.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -145,7 +150,6 @@ fn duplicate_tab_stays_in_the_source_pane_and_keeps_overview_or_disconnected_sta
                 app
             })
         })
-        .unwrap()
     });
     cx.update_window(window, |_, window, cx| {
         app.update(cx, |app, cx| {

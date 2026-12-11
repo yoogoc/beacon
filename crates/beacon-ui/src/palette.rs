@@ -635,17 +635,17 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[::core::prelude::v1::test]
     fn changing_language_refreshes_the_existing_command_search_and_keeps_its_query() {
+        use crate::feature_test_support::OpenTestWindow as _;
         use crate::{feature_test_support as support, i18n::Language};
         use gpui_kit::{AppContext as _, WindowOptions};
         let directory = tempfile::tempdir().unwrap();
         let cx = &mut support::context();
         support::workspace(cx, directory.path());
-        let (window, palette) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, palette) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| super::Palette::new(window, cx))
             })
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             palette.update(cx, |palette, cx| {

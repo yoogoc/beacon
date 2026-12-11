@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use beacon_kube::test_support::HelmFixture;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ fn setup(
     );
     let complete = Rc::new(Cell::new(0));
     let done = complete.clone();
-    let (window, view) = cx.update(|cx| {
+    let (window, view) = cx.open_test_window(|cx| {
         operation_window(
             session.clone(),
             Identity {
@@ -46,7 +47,6 @@ fn setup(
             Box::new(move |_| done.set(done.get() + 1)),
             cx,
         )
-        .unwrap()
     });
     (Arc::new(api), session, window, view, complete)
 }
@@ -76,26 +76,27 @@ fn installation_requires_review_and_confirmation_and_refreshes_release_history()
         Change::Install(chart()),
         json!({"password":"private-password","replicas":2}),
     );
-    let main = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            window.set_view_retention(false);
-            cx.new(|cx| {
-                let mut view = crate::cluster::ClusterView::new(
-                    session.clone(),
-                    None,
-                    None,
-                    None,
-                    false,
-                    window,
-                    cx,
-                );
-                view.show_mode(crate::cluster::Mode::Releases, window, cx);
-                view
+    let main = cx
+        .open_test_window(|cx| {
+            let session = session.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                window.set_view_retention(false);
+                cx.new(|cx| {
+                    let mut view = crate::cluster::ClusterView::new(
+                        session.clone(),
+                        None,
+                        None,
+                        None,
+                        false,
+                        window,
+                        cx,
+                    );
+                    view.show_mode(crate::cluster::Mode::Releases, window, cx);
+                    view
+                })
             })
         })
-        .unwrap()
-        .0
-    });
+        .0;
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("helm-find-versions", cx);
@@ -218,7 +219,7 @@ fn upgrades_keep_values_covered_allow_draft_edits_and_preserve_cancelled_plans()
         Change::Upgrade(chart()),
         json!({"password":"private-password","replicas":1}),
     );
-    let (_details_window, details) = cx.update(|cx| {
+    let (_details_window, details) = cx.open_test_window(|cx| {
         super::super::open_window(
             session.clone(),
             Identity {
@@ -228,7 +229,6 @@ fn upgrades_keep_values_covered_allow_draft_edits_and_preserve_cancelled_plans()
             Bounds::centered(None, size(px(1120.), px(760.)), cx),
             cx,
         )
-        .unwrap()
     });
     support::settle(&mut cx, |cx| {
         details.read_with(cx, |view, _| !view.loading && !view.preparing)

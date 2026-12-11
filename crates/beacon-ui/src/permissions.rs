@@ -523,7 +523,7 @@ pub(crate) fn open(session: Arc<ClusterSession>, subject: Subject, query: Query,
             window_min_size: Some(size(px(680.), px(580.))),
             ..TitleBar::window_options()
         };
-        if let Err(error) = cx.open_window(options, |window, cx| {
+        cx.open_window(options, move |window, cx| {
             crate::i18n::window_title("Beacon — Permissions", window, cx);
             let view = cx.new(|cx| Permissions::new(session, subject, query, window, cx));
             cx.subscribe(&view, move |_, event: &OwnerRequested, cx| {
@@ -537,9 +537,8 @@ pub(crate) fn open(session: Arc<ClusterSession>, subject: Subject, query: Query,
             .detach();
             window.activate_window();
             cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
-        }) {
-            tracing::error!(%error,"could not open permissions");
-        }
+        })
+        .detach_and_log_err(cx);
     });
 }
 pub(crate) fn for_resource(

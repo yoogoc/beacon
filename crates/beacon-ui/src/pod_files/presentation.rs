@@ -1284,7 +1284,7 @@ impl Render for FilesView {
                                     .p_3()
                                     .bg(cx.theme().background.opacity(0.35))
                                     .occlude()
-                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
                                     .child(self.render_loading(false, cx)),
                             )
                         },

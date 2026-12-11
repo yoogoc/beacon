@@ -313,7 +313,7 @@ impl Render for LinePreview {
                     view.schedule_close(window, cx);
                 }
             }))
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 h_flex()
                     .px_3()
@@ -517,7 +517,7 @@ impl Render for LinePreview {
                                 // The editor consumes wheel events while it can scroll.
                                 // Pin in capture so reading the preview survives hover loss.
                                 window.on_mouse_event(
-                                    move |event: &ScrollWheelEvent, phase, window, cx| {
+                                    move |event: &ScrollEvent, phase, window, cx| {
                                         if phase == DispatchPhase::Capture
                                             && hitbox.should_handle_scroll(window)
                                             && event.delta.pixel_delta(window.line_height())

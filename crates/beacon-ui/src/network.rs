@@ -375,6 +375,7 @@ impl Render for NetworkView {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     #[::core::prelude::v1::test]
@@ -390,8 +391,8 @@ mod integration_tests {
         );
         let selected = Arc::new(std::sync::Mutex::new(None));
         let selection = selected.clone();
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     NetworkView::new(
@@ -403,7 +404,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         cx.update(|cx| {
             cx.subscribe(&view, move |_, event: &OwnerRequested, _| {

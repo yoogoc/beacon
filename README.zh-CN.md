@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/yoogoc/beacon/actions/workflows/ci.yml"><img src="https://github.com/yoogoc/beacon/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/Rust-1.98-F74C00?style=flat&logo=rust&logoColor=white" alt="Rust 1.98">
+  <img src="https://img.shields.io/badge/Rust-1.100.0-F74C00?style=flat&logo=rust&logoColor=white" alt="Rust 1.100.0">
   <img src="https://img.shields.io/badge/UI-GPUI-3B82F6?style=flat" alt="Built with GPUI">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/License-Apache--2.0-22C55E?style=flat" alt="Cargo 声明的许可证：Apache-2.0"></a>
 </p>
@@ -125,7 +125,7 @@ push 到 `main` 不会自动构建或发布安装包。
 
 ### 从源码运行
 
-准备 Rust 工具链和平台构建依赖；仓库的 `rust-toolchain.toml` 固定使用 Rust 1.98。
+准备 Rust 工具链和平台构建依赖；仓库的 `rust-toolchain.toml` 固定使用 Rust 1.100.0。
 macOS 需要 Xcode Command Line Tools；Linux 的系统依赖、Windows 的 MSVC 环境见
 [开发指南](docs/DEVELOPMENT.md)。
 
@@ -217,10 +217,10 @@ Prometheus 支持 Bearer Token 和四组可编辑查询，保存前可测试指�
 
 ## 开发
 
-Beacon 使用 GPUI Kit 0.7.3 和 GPUI Fast 0.1.7，并固定到对应的上游发布提交。
+Beacon 使用 GPUI Kit 0.13.0 和 GPUI Fast 0.1.22，依赖固定到上游提交 `87be3e5d`。
 为保留旧版本绘制缓存溢出的规避措施，仍默认关闭自动视图复用；
 布局和文本优化、YAML 高亮与默认字段折叠仍然启用。
-依赖版本、补丁测试及渲染排查见 [开发指南](docs/DEVELOPMENT.md#依赖与打包)。
+依赖版本、回归测试及渲染排查见 [开发指南](docs/DEVELOPMENT.md#依赖与打包)。
 
 ```sh
 cargo fmt --all -- --check

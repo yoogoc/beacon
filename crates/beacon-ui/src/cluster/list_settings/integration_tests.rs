@@ -1,6 +1,7 @@
 use super::*;
 use crate::data_table::TableDelegate as _;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 
@@ -17,8 +18,7 @@ fn window(
         "apiVersion":"v1","kind":"Pod","metadata":{"name":name,"namespace":"default","uid":name,"resourceVersion":"1","labels":{"app":"web"}},
         "spec":{"containers":[{"name":"app","image":"busybox"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","ready":true,"restartCount":0,"state":{"running":{}}}]}
     })).collect());
-    let mut view = None;
-    let (window, _) = cx.update(|cx| {
+    let (window, view) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -28,9 +28,9 @@ fn window(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
-                let entity = cx.new(|cx| {
+                cx.new(|cx| {
                     ClusterView::new(
                         session,
                         Some("default".into()),
@@ -40,14 +40,10 @@ fn window(
                         window,
                         cx,
                     )
-                });
-                view = Some(entity.clone());
-                entity
+                })
             },
         )
-        .unwrap()
     });
-    let view = view.unwrap();
     support::settle(cx, |cx| {
         view.read_with(cx, |view, cx| !view.table.read(cx).delegate().is_loading())
     });
@@ -298,7 +294,7 @@ fn pinned_headers_and_cells_stay_at_both_edges_and_actions_can_be_unpinned() {
         assert_eq!(table.column(count - 1, cx).key.as_ref(), "actions");
         [0, 1, count - 2, count - 1].map(|index| {
             let head = window.find(("col-header", index)).bounds();
-            let cell = window.find(format!("table-cell:0:{index}")).bounds();
+            let cell = window.find(("table-cell", index)).bounds();
             assert!(head.size.width > px(0.) && cell.size.width > px(0.));
             assert!((head.left() - cell.left()).abs() < px(2.));
             (head.left(), cell.left())

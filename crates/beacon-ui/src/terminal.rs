@@ -14,6 +14,7 @@
 //! I/O involved. It is therefore all unit tested, which matters because it is
 //! the half that cannot be checked by looking at a screenshot.
 
+use crate::shortcuts::platform_key;
 use std::{
     cell::{Cell as StdCell, RefCell},
     rc::Rc,
@@ -75,11 +76,7 @@ pub(crate) fn init(cx: &mut App) {
     // Ctrl-V belongs to the remote shell (quoted insert). Use the terminal
     // convention on Windows/Linux, leaving ordinary child inputs alone.
     const CONTEXT: &str = "BeaconTerminal && !Input && !PopupMenu";
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl-shift"
-    };
+
     cx.bind_keys([
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
@@ -100,10 +97,18 @@ pub(crate) fn init(cx: &mut App) {
         // Claim it here so completion reaches the shell instead of moving focus.
         KeyBinding::new("tab", SendTab, Some(CONTEXT)),
         KeyBinding::new("shift-tab", SendBackTab, Some(CONTEXT)),
-        KeyBinding::new(&format!("{modifier}-="), ZoomIn, Some(CONTEXT)),
-        KeyBinding::new(&format!("{modifier}-+"), ZoomIn, Some(CONTEXT)),
-        KeyBinding::new(&format!("{modifier}--"), ZoomOut, Some(CONTEXT)),
-        KeyBinding::new(&format!("{modifier}-0"), ResetZoom, Some(CONTEXT)),
+        KeyBinding::new(platform_key("cmd-=", "ctrl-shift-="), ZoomIn, Some(CONTEXT)),
+        KeyBinding::new(platform_key("cmd-+", "ctrl-shift-+"), ZoomIn, Some(CONTEXT)),
+        KeyBinding::new(
+            platform_key("cmd--", "ctrl-shift--"),
+            ZoomOut,
+            Some(CONTEXT),
+        ),
+        KeyBinding::new(
+            platform_key("cmd-0", "ctrl-shift-0"),
+            ResetZoom,
+            Some(CONTEXT),
+        ),
     ]);
 }
 
@@ -900,11 +905,11 @@ mod tests {
         assert!(reply.starts_with("\x1b]11;rgb:ffff/ffff/ffff"), "{reply:?}");
     }
 
-    fn press(keystroke: &str) -> Option<Vec<u8>> {
+    fn press(keystroke: &'static str) -> Option<Vec<u8>> {
         encode(&Keystroke::parse(keystroke).expect("a keystroke"), false)
     }
 
-    fn press_in_app_mode(keystroke: &str) -> Option<Vec<u8>> {
+    fn press_in_app_mode(keystroke: &'static str) -> Option<Vec<u8>> {
         encode(&Keystroke::parse(keystroke).expect("a keystroke"), true)
     }
 

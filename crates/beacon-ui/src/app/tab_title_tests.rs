@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 
 fn tab(id: u64, kind: &str) -> Tab {
@@ -25,8 +26,9 @@ fn retry_from_a_failed_tab_reuses_an_available_session() {
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
     let (_fixture, session) = support::fixture(cx, "retry-tab-fixture", vec![]);
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        let session = session.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -34,7 +36,6 @@ fn retry_from_a_failed_tab_reuses_an_available_session() {
                 app
             })
         })
-        .unwrap()
     });
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
@@ -71,7 +72,7 @@ fn a_disconnected_tab_reconnects_in_place_and_only_cancels_after_confirmation() 
         "contexts": [{"name":"preview","context":{"cluster":"preview","user":"demo"}}],
         "users": [{"name":"demo","user":{}}]
     })).unwrap();
-    let (window, app) = cx.update(|cx| {
+    let (window, app) = cx.open_test_window(|cx| {
         crate::sources::store(cx).update(cx, |sources, _| {
             Arc::make_mut(&mut sources.catalog).targets.insert(
                 cluster.clone(),
@@ -81,7 +82,8 @@ fn a_disconnected_tab_reconnects_in_place_and_only_cancels_after_confirmation() 
                 },
             );
         });
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let cluster = cluster.clone();
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -90,7 +92,6 @@ fn a_disconnected_tab_reconnects_in_place_and_only_cancels_after_confirmation() 
                 app
             })
         })
-        .unwrap()
     });
     let tab_id = app.read_with(cx, |app, _| app.tabs[0].id);
     let reconnect = "reconnect-cluster-connection";
@@ -146,11 +147,10 @@ fn tab_titles_preserve_the_destination_through_connection_states() {
     let cx = &mut support::context();
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| BeaconApp::new(window, cx))
         })
-        .unwrap()
     });
     cx.update_window(window, |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -190,8 +190,8 @@ fn tab_titles_expand_without_wrapping_and_overflow_stays_scrollable() {
     let cx = &mut support::context();
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
-    let (window, app) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
@@ -211,7 +211,6 @@ fn tab_titles_expand_without_wrapping_and_overflow_stays_scrollable() {
                 app
             })
         })
-        .unwrap()
     });
     for width in [1100., 650., 420.] {
         cx.simulate_window_resize(window, size(px(width), px(600.)));

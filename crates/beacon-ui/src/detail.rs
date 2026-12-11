@@ -3056,6 +3056,7 @@ fn reformat(yaml: &str) -> Result<String, String> {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
 
@@ -3080,8 +3081,8 @@ mod integration_tests {
             ))
             .unwrap();
         let object = Arc::new(serde_json::from_value(fixture.object("Pod", "web")).unwrap());
-        let (window, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, _) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 cx.new(|cx| {
                     DetailView::new(
                         session,
@@ -3093,7 +3094,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::render_until(cx, window, |window| {
             window.try_find("stop-debug-container").is_some()
@@ -3137,7 +3137,7 @@ mod integration_tests {
         });
         let (_fixture, session) = support::fixture(cx, "workflow-scroll", vec![object.clone()]);
         let object = Arc::new(serde_json::from_value(object).unwrap());
-        let (window, _) = cx.update(|cx| {
+        let (window, _) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -3147,7 +3147,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         DetailView::new(
@@ -3161,7 +3161,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
         support::render_until(cx, window, |window| {
             window.try_find("argo-graph-surface").is_some()
@@ -3212,7 +3211,7 @@ mod integration_tests {
         });
         let (_fixture, session) = support::fixture(cx, "ingress-links", vec![object.clone()]);
         let object = Arc::new(serde_json::from_value(object).unwrap());
-        let (window, _) = cx.update(|cx| {
+        let (window, _) = cx.open_test_window(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -3222,7 +3221,7 @@ mod integration_tests {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| {
+                move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|cx| {
                         DetailView::new(
@@ -3236,7 +3235,6 @@ mod integration_tests {
                     })
                 },
             )
-            .unwrap()
         });
 
         for (group, destination) in [
@@ -3372,25 +3370,19 @@ mod integration_tests {
         // List items can omit the type metadata carried by the list itself.
         listed.types = None;
         let listed = Arc::new(beacon_kube::store::slim(listed));
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let resource_kind = Arc::new(support::kind("", kind, plural));
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
-                    let mut view = DetailView::new(
-                        session,
-                        Arc::new(support::kind("", kind, plural)),
-                        listed,
-                        None,
-                        window,
-                        cx,
-                    );
+                    let mut view =
+                        DetailView::new(session, resource_kind, listed, None, window, cx);
                     view.select(DetailTab::Overview, window, cx);
                     view.revealed = true;
                     view.open_selected_data(window, cx);
                     view
                 })
             })
-            .unwrap()
         });
 
         for (index, text) in ["changed-配置=value", "saved-again"]

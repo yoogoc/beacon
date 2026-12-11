@@ -146,13 +146,13 @@ jobs:
       # Keep the installed toolchain name identical to rust-toolchain.toml.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.98"
+          toolchain: "1.100.0"
       - name: Install cross-compilation target
         env:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           for attempt in 1 2 3; do
-            if rustup target add --toolchain 1.98 "$RUST_TARGET"; then
+            if rustup target add --toolchain 1.100.0 "$RUST_TARGET"; then
               break
             fi
             if [ "$attempt" = 3 ]; then
@@ -208,7 +208,7 @@ jobs:
         run: echo "APP_STORE_KEYCHAIN=$RUNNER_TEMP/beacon-app-store.keychain-db" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.98"
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
         with:
           key: app-store-tools${{ steps.macos-sdk.outputs.cache-suffix }}

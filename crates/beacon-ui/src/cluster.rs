@@ -1050,31 +1050,37 @@ impl ClusterView {
         ) else {
             return;
         };
-        match crate::configuration_usage::open(self.session.clone(), kind, object, window, cx) {
-            Ok(usage) => {
-                cx.subscribe(&usage, |view, _, event: &OwnerRequested, cx| {
-                    view.prompt = None;
-                    cx.emit(ResourceRequested {
-                        kind: event.kind.clone(),
-                        scope: event.target.namespace.iter().cloned().collect(),
-                        new_tab: false,
-                        target: Some(event.target.clone()),
-                    });
+        let opened =
+            crate::configuration_usage::open(self.session.clone(), kind, object, window, cx);
+        cx.spawn(async move |this, cx| {
+            let result = opened.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(usage) => {
+                    cx.subscribe(&usage, |view, _, event: &OwnerRequested, cx| {
+                        view.prompt = None;
+                        cx.emit(ResourceRequested {
+                            kind: event.kind.clone(),
+                            scope: event.target.namespace.iter().cloned().collect(),
+                            new_tab: false,
+                            target: Some(event.target.clone()),
+                        });
+                        cx.notify();
+                    })
+                    .detach();
+                }
+                Err(error) => {
+                    this.outcome = Some(Outcome::Failed(
+                        crate::i18n::message(
+                            "messages.could_not_open_usage_error",
+                            &[("error", (error).to_string())],
+                        )
+                        .to_string(),
+                    ));
                     cx.notify();
-                })
-                .detach();
-            }
-            Err(error) => {
-                self.outcome = Some(Outcome::Failed(
-                    crate::i18n::message(
-                        "messages.could_not_open_usage_error",
-                        &[("error", (error).to_string())],
-                    )
-                    .to_string(),
-                ));
-                cx.notify();
-            }
-        }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_favorite(
@@ -3227,6 +3233,7 @@ impl Render for ClusterView {
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
 
@@ -3262,7 +3269,7 @@ mod integration_tests {
                 replica_set("replaced-rs", "new-uid", "replacement"),
             ],
         );
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Point::default(),
@@ -3270,7 +3277,7 @@ mod integration_tests {
                 ))),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
@@ -3283,7 +3290,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {
@@ -3364,14 +3370,15 @@ mod integration_tests {
         let object = json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"default","uid":"web-1","resourceVersion":"1"},"spec":{"containers":[{"name":"app"}]}});
         let (_fixture, session) = support::fixture(cx, "retained-pod-session", vec![object]);
         let pods = Arc::new(support::kind("", "Pod", "pods"));
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (handle, view) = cx.open_test_window(|cx| {
+            let pods = pods.clone();
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
                         Some("default".into()),
-                        Some(pods.clone()),
+                        Some(pods),
                         None,
                         false,
                         window,
@@ -3379,7 +3386,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {
@@ -3433,8 +3439,8 @@ mod integration_tests {
         support::workspace(cx, directory.path());
         let node = json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"node-a","uid":"node-uid","resourceVersion":"1"},"spec":{"unschedulable":true}});
         let (fixture, session) = support::fixture(cx, "node-menu-fixture", vec![node.clone()]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -3448,7 +3454,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {
@@ -3516,8 +3521,8 @@ mod integration_tests {
         let cron = json!({"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"schedule","namespace":"default","uid":"cron-uid","resourceVersion":"1"},"spec":{"schedule":"* * * * *","suspend":true,"jobTemplate":{"spec":{"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"app","image":"busybox"}]}}}}}});
         let (fixture, session) =
             support::fixture(cx, "job-actions-row-fixture", vec![cron.clone()]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -3531,7 +3536,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {
@@ -3644,8 +3648,8 @@ mod integration_tests {
         let pod = |name| json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":name,"namespace":"default","uid":name,"resourceVersion":"1"},"spec":{"containers":[{"name":"app","image":"busybox"}]},"status":{"phase":"Running"}});
         let (fixture, session) =
             support::fixture(cx, "actions-fixture", vec![pod("alpha"), pod("beta")]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -3659,7 +3663,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {
@@ -3740,8 +3743,8 @@ mod integration_tests {
         support::workspace(cx, directory.path());
         let run = json!({"apiVersion":"argoproj.io/v1alpha1","kind":"Workflow","metadata":{"name":"pipeline-run","namespace":"default","uid":"wf-uid","resourceVersion":"1"},"spec":{"entrypoint":"main","templates":[{"name":"main","container":{"image":"busybox"}}]},"status":{"phase":"Running","nodes":{"pipeline-run":{"id":"pipeline-run","name":"pipeline-run","type":"Pod","phase":"Running","templateName":"main"}}}});
         let (fixture, session) = support::fixture(cx, "argo-row-actions", vec![run.clone()]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ClusterView::new(
@@ -3759,7 +3762,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, cx| {

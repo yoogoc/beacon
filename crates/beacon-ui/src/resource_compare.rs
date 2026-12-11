@@ -154,11 +154,7 @@ pub(crate) fn open_target(
         cx,
     );
     // Open after the originating resource action has finished dispatching.
-    cx.defer(move |cx| {
-        if let Err(error) = comparison_window(left, kind, object, target, bounds, cx) {
-            tracing::error!(%error, "could not open resource comparison window");
-        }
-    });
+    comparison_window(left, kind, object, target, bounds, cx).detach_and_log_err(cx);
 }
 fn comparison_window(
     left: Arc<ClusterSession>,
@@ -167,7 +163,7 @@ fn comparison_window(
     target: Option<ObjectRef>,
     bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<CompareView>)> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<CompareView>)>> {
     gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -944,6 +940,7 @@ mod integration_tests {
     use super::*;
     use crate::connections::{Connections, SharedConnections};
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     #[::core::prelude::v1::test]
@@ -965,7 +962,7 @@ mod integration_tests {
             });
             cx.set_global(SharedConnections(connections));
         });
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
             comparison_window(
                 left,
@@ -975,7 +972,6 @@ mod integration_tests {
                 bounds,
                 cx,
             )
-            .unwrap()
         });
         support::settle(cx, |cx| {
             view.read_with(cx, |view, _| {
@@ -1063,7 +1059,7 @@ mod integration_tests {
             "Secret" => support::kind("", name, "secrets"),
             _ => support::kind("apps", name, "deployments"),
         };
-        let (window, view) = cx.update(|cx| {
+        let (window, view) = cx.open_test_window(|cx| {
             let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
             comparison_window(
                 left,
@@ -1073,7 +1069,6 @@ mod integration_tests {
                 bounds,
                 cx,
             )
-            .unwrap()
         });
         (cx, window, view, left_api, right_api, directory)
     }

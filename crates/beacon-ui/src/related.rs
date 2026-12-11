@@ -410,6 +410,7 @@ impl Render for RelatedView {
 #[cfg(all(test, feature = "ui-tests"))]
 mod rendering_tests {
     use super::*;
+    use crate::feature_test_support::OpenTestWindow as _;
     use beacon_kube::ObjectRef;
     use gpui_kit::test::TestWindowExt as _;
 
@@ -440,8 +441,8 @@ mod rendering_tests {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
-        let (window, pane) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, pane) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 let table = cx.new(|cx| {
                     crate::i18n::table(
@@ -466,7 +467,6 @@ mod rendering_tests {
                     }
                 })
             })
-            .unwrap()
         });
         let table = pane.read_with(cx, |pane, _| pane.table.clone());
         cx.update_window(window, |_, window, cx| {

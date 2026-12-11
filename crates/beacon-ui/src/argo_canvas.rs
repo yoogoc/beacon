@@ -672,7 +672,7 @@ impl Render for ArgoCanvas {
             } else {
                 CursorStyle::OpenHand
             })
-            .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
                 cx.stop_propagation();
                 if view.loading && view.scene.graph.nodes.is_empty() || view.error.is_some() {
                     return;
@@ -1074,7 +1074,7 @@ impl Render for ArgoCanvas {
                 .bg(cx.theme().background)
                 .shadow_md()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+                .on_scroll(|_, _, cx| cx.stop_propagation());
             for (index, node) in self.matches.iter().enumerate() {
                 let node = node.clone();
                 results = results.child(

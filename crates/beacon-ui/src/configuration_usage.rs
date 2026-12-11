@@ -497,7 +497,7 @@ pub(crate) fn open(
     object: Arc<DynamicObject>,
     window: &mut Window,
     cx: &mut App,
-) -> anyhow::Result<Entity<ConfigurationUsageView>> {
+) -> Task<anyhow::Result<Entity<ConfigurationUsageView>>> {
     let bounds = Bounds::centered(
         window.display(cx).map(|display| display.id()),
         size(px(900.), px(660.)),
@@ -508,7 +508,7 @@ pub(crate) fn open(
         kind.resource.kind,
         ObjectRef::of(&object)
     );
-    let (_, root) = gpui_kit::open_window(
+    let opened = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(560.), px(420.))),
@@ -522,18 +522,23 @@ pub(crate) fn open(
             let view = cx.new(|cx| ConfigurationUsageView::new(session, kind, object, window, cx));
             cx.new(|_| UsageWindow { view, title })
         },
-    )?;
-    Ok(root.read(cx).view.clone())
+    );
+    cx.spawn(async move |cx| {
+        let (_, root) = opened.await?;
+        Ok(cx.update(|cx| root.read(cx).view.clone()))
+    })
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod integration_tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
     use std::time::Duration;
 
+    #[track_caller]
     fn settle(
         cx: &mut TestAppContext,
         view: &Entity<ConfigurationUsageView>,
@@ -559,7 +564,7 @@ mod integration_tests {
         json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings","namespace":"default","uid":"settings"},"data":{"present":"not-for-display"}})
     }
     fn pod(key: &str) -> serde_json::Value {
-        json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"consumer","namespace":"default","uid":"consumer"},"spec":{"containers":[{"name":"app","env":[{"name":"VALUE","valueFrom":{"configMapKeyRef":{"name":"settings","key":key}}}]}]}})
+        json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"consumer","namespace":"default","uid":"consumer","resourceVersion":"1"},"spec":{"containers":[{"name":"app","env":[{"name":"VALUE","valueFrom":{"configMapKeyRef":{"name":"settings","key":key}}}]}]}})
     }
 
     #[::core::prelude::v1::test]
@@ -568,8 +573,8 @@ mod integration_tests {
         let config = configuration();
         let (fixture, session) =
             support::fixture(cx, "used-by", vec![config.clone(), pod("missing")]);
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ConfigurationUsageView::new(
@@ -581,7 +586,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         settle(cx, &view, |view| view.rows.len() == 1);
         view.read_with(cx, |view, _| {
@@ -608,7 +612,11 @@ mod integration_tests {
                 ObjectRef::new(Some("default".into()), "consumer")
             ))
         );
-        fixture.put(pod("present"));
+        // The fixture broadcasts changes only to connected watches.
+        settle(cx, &view, |view| fixture.watchers() == view.sources.len());
+        let mut updated = pod("present");
+        updated["metadata"]["resourceVersion"] = json!("2");
+        fixture.put(updated);
         settle(cx, &view, |view| {
             view.rows.len() == 1 && view.rows[0].missing.is_empty()
         });
@@ -640,8 +648,8 @@ mod integration_tests {
         let object = pod("missing");
         let (fixture, session) = support::fixture(cx, "configuration", vec![object.clone()]);
         fixture.deny("secrets");
-        let (window, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     ConfigurationUsageView::new(
@@ -653,7 +661,6 @@ mod integration_tests {
                     )
                 })
             })
-            .unwrap()
         });
         settle(cx, &view, |view| view.rows.len() == 1);
         view.read_with(cx, |view, _| {
@@ -698,8 +705,8 @@ mod integration_tests {
         let config = configuration();
         let (fixture, session) =
             support::fixture(cx, "usage-entry", vec![config.clone(), pod("present")]);
-        let (window, detail) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (window, detail) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     let mut view = DetailView::new(
@@ -714,7 +721,6 @@ mod integration_tests {
                     view
                 })
             })
-            .unwrap()
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -729,8 +735,8 @@ mod integration_tests {
                 .try_find("yaml-view-usage")
                 .is_some_and(|button| button.visible())
         });
-        let (delete_window, prompt) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let (delete_window, prompt) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                 window.set_view_retention(false);
                 cx.new(|cx| {
                     Prompt::new(
@@ -746,7 +752,6 @@ mod integration_tests {
                     .with_usage(true)
                 })
             })
-            .unwrap()
         });
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = events.clone();

@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use beacon_kube::{ApiResource, GroupVersionKind, Kind, ObjectRef, test_support::Fixture};
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
@@ -78,14 +79,13 @@ fn open(
         name: original.metadata.name.unwrap(),
         copy_only: false,
     };
-    let (handle, view) = cx.update(|cx| {
+    let (handle, view) = cx.open_test_window(|cx| {
         open_window(
             source,
             vec![selection],
             Bounds::new(Point::default(), size(px(800.), px(800.))),
             cx,
         )
-        .unwrap()
     });
     support::settle(cx, |cx| view.read_with(cx, |view, _| !view.loading));
     cx.update_window(handle, |_, window, cx| {

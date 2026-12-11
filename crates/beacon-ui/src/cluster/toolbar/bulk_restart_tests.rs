@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::{
     component::{Theme, ThemeMode},
     test::TestWindowExt as _,
@@ -25,7 +26,7 @@ fn open(
     cx: &mut TestAppContext,
     session: Arc<beacon_kube::ClusterSession>,
 ) -> (AnyWindowHandle, Entity<Pane>, Entity<ClusterView>) {
-    let (window, pane) = cx.update(|cx| {
+    let (window, pane) = cx.open_test_window(|cx| {
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -35,7 +36,7 @@ fn open(
                 ..Default::default()
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 window.set_view_retention(false);
                 let view = cx.new(|cx| {
                     ClusterView::new(
@@ -54,7 +55,6 @@ fn open(
                 })
             },
         )
-        .unwrap()
     });
     let view = pane.read_with(cx, |pane, _| pane.view.clone());
     (window, pane, view)

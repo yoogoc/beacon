@@ -1,5 +1,6 @@
 use super::*;
 use crate::feature_test_support as support;
+use crate::feature_test_support::OpenTestWindow as _;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 
@@ -11,8 +12,8 @@ fn open(
     session: Arc<ClusterSession>,
 ) -> (AnyWindowHandle, Entity<DetailView>) {
     let object = Arc::new(serde_json::from_value(object()).unwrap());
-    let (window, view) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+    let (window, view) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             window.set_view_retention(false);
             cx.new(|cx| {
                 let mut view = DetailView::new(
@@ -27,7 +28,6 @@ fn open(
                 view
             })
         })
-        .unwrap()
     });
     support::settle(cx, |cx| {
         view.read_with(cx, |view, _| matches!(view.yaml, Yaml::Ready))

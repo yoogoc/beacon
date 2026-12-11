@@ -263,6 +263,7 @@ where
 mod tests {
     use super::*;
     use crate::feature_test_support as support;
+    use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
 
@@ -313,9 +314,9 @@ mod tests {
     fn pointer_keyboard_and_disabled_controls_keep_selection_semantics_in_both_themes() {
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             let cx = &mut support::context();
-            let (window, controls) = cx.update(|cx| {
+            let (window, controls) = cx.open_test_window(|cx| {
                 Theme::change(theme, None, cx);
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                     window.set_view_retention(false);
                     cx.new(|_| Controls {
                         checked: false,
@@ -323,7 +324,6 @@ mod tests {
                         changes: 0,
                     })
                 })
-                .unwrap()
             });
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);

@@ -182,7 +182,7 @@ jobs:
       # rust-toolchain.toml pins the channel; this only adds the cross target.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.98"
+          toolchain: "1.100.0"
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2

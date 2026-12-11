@@ -47,19 +47,16 @@ pub(crate) fn open(
         size(px(1080.), px(760.)),
         cx,
     );
-    cx.defer(move |cx| {
-        if let Err(error) = operation_window(
-            session,
-            identity,
-            change,
-            values,
-            bounds,
-            Box::new(on_done),
-            cx,
-        ) {
-            tracing::error!(%error,"could not open Helm operation window");
-        }
-    });
+    operation_window(
+        session,
+        identity,
+        change,
+        values,
+        bounds,
+        Box::new(on_done),
+        cx,
+    )
+    .detach_and_log_err(cx);
 }
 fn operation_window(
     session: Arc<ClusterSession>,
@@ -69,7 +66,7 @@ fn operation_window(
     bounds: Bounds<Pixels>,
     on_done: Box<dyn FnMut(&mut App)>,
     cx: &mut App,
-) -> anyhow::Result<(AnyWindowHandle, Entity<OperationView>)> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<OperationView>)>> {
     gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

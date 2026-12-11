@@ -288,7 +288,7 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(super) fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.height,
             ScrollDelta::Lines(delta) => delta.y * 3.,

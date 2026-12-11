@@ -5,8 +5,19 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Root, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
+pub(crate) const fn platform_key(macos: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        macos
+    } else {
+        other
+    }
+}
+
 #[derive(Default)]
-struct ShortcutWindow(Option<WindowHandle<Root>>);
+struct ShortcutWindow {
+    window: Option<WindowHandle<Root>>,
+    opening: bool,
+}
 impl Global for ShortcutWindow {}
 
 pub(crate) fn init(cx: &mut App) {
@@ -15,7 +26,7 @@ pub(crate) fn init(cx: &mut App) {
 
 pub(crate) fn open(cx: &mut App) {
     cx.defer(|cx| {
-        if let Some(handle) = cx.global::<ShortcutWindow>().0
+        if let Some(handle) = cx.global::<ShortcutWindow>().window
             && handle
                 .update(cx, |_, window, _| window.activate_window())
                 .is_ok()
@@ -31,15 +42,26 @@ pub(crate) fn open(cx: &mut App) {
             window_min_size: Some(size(px(680.), px(400.))),
             ..TitleBar::window_options()
         };
-        match cx.open_window(options, |window, cx| {
+        if std::mem::replace(&mut cx.global_mut::<ShortcutWindow>().opening, true) {
+            return;
+        }
+        let opened = cx.open_window(options, move |window, cx| {
             crate::i18n::window_title("Beacon — Keyboard shortcuts", window, cx);
             let view = cx.new(|cx| Shortcuts::new(window, cx));
             window.activate_window();
             cx.new(|cx| Root::new(view, window, cx))
-        }) {
-            Ok(handle) => cx.global_mut::<ShortcutWindow>().0 = Some(handle),
-            Err(error) => tracing::error!(%error, "could not open keyboard shortcuts"),
-        }
+        });
+        cx.spawn(async move |cx| {
+            let result = opened.await;
+            cx.update(|cx| {
+                cx.global_mut::<ShortcutWindow>().opening = false;
+                match result {
+                    Ok(handle) => cx.global_mut::<ShortcutWindow>().window = Some(handle),
+                    Err(error) => tracing::error!(%error, "could not open keyboard shortcuts"),
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -106,7 +128,7 @@ impl Shortcuts {
                 keys: binding
                     .keystrokes()
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|key| key.unparse(cx.platform_info().os))
                     .collect::<Vec<_>>()
                     .join(" "),
                 function,
