@@ -97,7 +97,7 @@ pub fn diagnose(source: &(dyn std::error::Error + 'static)) -> String {
         diagnosis.push_str(&format!(
             "\nthis context authenticates with an exec credential plugin, \
              and Beacon searched PATH={}",
-            std::env::var("PATH").unwrap_or_else(|_| "<unset>".into())
+            crate::shell_env::effective_path().unwrap_or_else(|| "<unset>".into())
         ));
     }
 

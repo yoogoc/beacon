@@ -24,10 +24,15 @@
 //! delimited by a marker and everything around it is thrown away.
 
 use std::{
+    ffi::{OsStr, OsString},
+    io::Read as _,
+    path::Path,
     process::{Command, Stdio},
-    sync::mpsc,
-    time::Duration,
+    sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
 };
+
+use tokio::sync::watch;
 
 /// How long we are willing to wait for one shell. A pathological profile
 /// (a network call in `.zshrc`) must not hold up the whole application.
@@ -40,33 +45,116 @@ const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Wraps the answer so that whatever an rc file printed can be discarded.
 const MARKER: &str = "__beacon_path_7f3a__";
 
-/// Merges the login shell's `PATH` into this process's `PATH`.
+/// Background probe result: `None` while still probing, `Some(merged)` once
+/// finished (`Some(Some(path))` when the shell added entries).
+static PROBE: OnceLock<watch::Receiver<Option<Option<String>>>> = OnceLock::new();
+
+/// Starts probing the user's login shell `PATH` on a background thread so
+/// application startup never blocks waiting on `.zshrc` / nvm / conda.
 ///
-/// Returns the resulting `PATH` when it changed, `None` when there was nothing
-/// to do (Windows, no `$SHELL`, shell failed, or nothing new to add).
-///
-/// # Safety-relevant ordering
-///
-/// This mutates the process environment, so it **must** be called from `main`
-/// before any other thread is spawned -- in particular before the tokio runtime
-/// and before GPUI starts.
-pub fn merge_login_shell_path() -> Option<String> {
+/// Call once after logging is initialized. The resolved `PATH` is awaited by
+/// [`path`] before cluster authentication and passed explicitly to credential
+/// plugins and helper subprocesses without mutating the process environment.
+pub fn start_background_login_shell_path() {
     if cfg!(windows) {
         // Windows processes inherit the full user PATH from the registry
         // regardless of how they are launched.
-        return None;
+        return;
     }
 
-    let shell_path = query_login_shell_path()?;
-    let current = std::env::var("PATH").unwrap_or_default();
-    let merged = merge_paths(&shell_path, &current)?;
+    let (tx, rx) = watch::channel(None);
+    if PROBE.set(rx).is_err() {
+        return;
+    }
 
-    // SAFETY: documented above -- callers invoke this before starting any
-    // other thread, so no concurrent getenv/setenv can race with it.
-    unsafe { std::env::set_var("PATH", &merged) };
+    let spawn = std::thread::Builder::new()
+        .name("beacon-shell-path".into())
+        .spawn(move || {
+            let current = std::env::var("PATH").unwrap_or_default();
+            let merged =
+                query_login_shell_path().and_then(|shell_path| merge_paths(&shell_path, &current));
+            if let Some(path) = &merged {
+                tracing::debug!(path = %path, "resolved login shell PATH in background");
+            }
+            let _ = tx.send(Some(merged));
+        });
 
-    tracing::debug!(path = %merged, "merged login shell PATH");
-    Some(merged)
+    if let Err(err) = spawn {
+        tracing::warn!(%err, "could not start background login shell PATH probe");
+    }
+}
+
+/// Returns the resolved `PATH`, awaiting the background login-shell probe if
+/// one was started and is still running.
+pub async fn path() -> Option<String> {
+    if let Some(rx) = PROBE.get() {
+        let mut rx = rx.clone();
+        let _ = rx.wait_for(Option::is_some).await;
+        if let Some(Some(merged)) = rx.borrow().as_ref() {
+            return Some(merged.clone());
+        }
+    }
+    std::env::var("PATH").ok()
+}
+
+/// Returns the merged login-shell `PATH` only if the background probe finished
+/// and discovered entries beyond the inherited process `PATH`.
+pub fn merged_path() -> Option<String> {
+    PROBE
+        .get()
+        .and_then(|rx| rx.borrow().as_ref().and_then(Clone::clone))
+}
+
+/// Non-blocking effective `PATH`: returns the resolved login-shell `PATH` when
+/// available, otherwise the inherited process `PATH`.
+pub fn effective_path() -> Option<String> {
+    merged_path().or_else(|| std::env::var("PATH").ok())
+}
+
+/// Resolves a bare executable name against `path` so subprocesses find tools
+/// installed in login-shell directories even without mutating global `PATH`.
+pub fn resolve_program(program: &str, path: Option<&str>) -> String {
+    resolve_program_os(program, path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Like [`resolve_program`], preserving arbitrary OS path encodings for direct
+/// `Command::new` callers.
+pub fn resolve_program_os(program: impl AsRef<OsStr>, path: Option<&str>) -> OsString {
+    let program = program.as_ref();
+    let program_path = Path::new(program);
+    if program.is_empty() || program_path.components().count() != 1 {
+        return program.to_os_string();
+    }
+    let Some(path) = path else {
+        return program.to_os_string();
+    };
+    for directory in std::env::split_paths(path) {
+        let candidate = directory.join(program_path);
+        if is_executable(&candidate) {
+            return candidate.into_os_string();
+        }
+    }
+    program.to_os_string()
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// Asks `$SHELL` what `PATH` is.
@@ -91,37 +179,65 @@ fn query_login_shell_path() -> Option<String> {
 /// The flags are passed separately rather than clustered as `-ilc`: bash and
 /// zsh accept either, fish only accepts them apart.
 fn ask(shell: &str, flags: &[&str]) -> Option<String> {
-    let shell = shell.to_string();
-    let arguments: Vec<String> = flags.iter().map(|flag| flag.to_string()).collect();
     let script = format!("printf '%s%s%s' '{MARKER}' \"$PATH\" '{MARKER}'");
 
+    let mut child = match Command::new(shell)
+        .args(flags)
+        .arg(&script)
+        // Without this an rc file that reads from stdin waits forever --
+        // the timeout would cover it, but only by spending the whole budget.
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            tracing::warn!(?flags, %err, "could not run the shell");
+            return None;
+        }
+    };
+
+    let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let output = Command::new(&shell)
-            .args(&arguments)
-            .arg(&script)
-            // Without this an rc file that reads from stdin waits forever --
-            // the timeout would cover it, but only by spending the whole budget.
-            .stdin(Stdio::null())
-            .output();
-        let _ = tx.send(output);
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
     });
 
-    match rx.recv_timeout(SHELL_TIMEOUT) {
-        // The status is deliberately not checked. An interactive shell can
-        // exit non-zero for reasons that have nothing to do with us -- the
-        // last command in an rc file, a `compinit` complaint -- and if the
-        // markers are there, the answer between them is still the answer.
-        Ok(Ok(output)) => extract(&String::from_utf8_lossy(&output.stdout)),
-        Ok(Err(err)) => {
-            tracing::warn!(?flags, %err, "could not run the shell");
-            None
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    let exited = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break true,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    tracing::warn!(?flags, timeout = ?SHELL_TIMEOUT, "the shell did not answer in time");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => {
+                tracing::warn!(?flags, %err, "could not wait for the shell");
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
         }
-        Err(_) => {
-            tracing::warn!(?flags, timeout = ?SHELL_TIMEOUT, "the shell did not answer in time");
-            None
-        }
+    };
+
+    if !exited {
+        return None;
     }
+
+    // The status is deliberately not checked. An interactive shell can
+    // exit non-zero for reasons that have nothing to do with us -- the
+    // last command in an rc file, a `compinit` complaint -- and if the
+    // markers are there, the answer between them is still the answer.
+    let bytes = rx.recv_timeout(Duration::from_millis(200)).ok()?;
+    extract(&String::from_utf8_lossy(&bytes))
 }
 
 /// Pulls the answer out from between the two markers.
@@ -216,5 +332,30 @@ mod tests {
     fn ignores_empty_segments() {
         let merged = merge_paths("/usr/bin::", ":/bin:").unwrap();
         assert_eq!(merged, "/usr/bin:/bin");
+    }
+
+    #[test]
+    fn resolves_bare_executable_from_path_and_keeps_explicit_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("demo-tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let search = dir.path().to_string_lossy().into_owned();
+        assert_eq!(
+            super::resolve_program("demo-tool", Some(&search)),
+            tool.to_string_lossy()
+        );
+        assert_eq!(
+            super::resolve_program("/abs/demo-tool", Some(&search)),
+            "/abs/demo-tool"
+        );
+        assert_eq!(
+            super::resolve_program("missing-tool", Some(&search)),
+            "missing-tool"
+        );
     }
 }

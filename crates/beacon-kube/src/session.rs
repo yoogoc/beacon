@@ -193,6 +193,8 @@ impl ClusterSession {
             ..Default::default()
         };
 
+        let shell_path = crate::shell_env::path().await;
+        crate::connection::apply_shell_path(&mut config_copy, &context, shell_path.as_deref());
         connection
             .proxy
             .prepare_kubeconfig(&mut config_copy, &context)

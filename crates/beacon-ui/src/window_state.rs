@@ -3,7 +3,38 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::{component::TitleBar, *};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+thread_local! {
+    /// Reuse the placement loaded for `main_window_options` across
+    /// `restore_main_window` and `track` so startup reads `window-state.json`
+    /// once instead of three times.
+    static STARTUP_PLACEMENT: RefCell<Option<(PathBuf, Placement)>> = const { RefCell::new(None) };
+}
+
+fn load_cached(path: &Path, consume: bool) -> Placement {
+    STARTUP_PLACEMENT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((cached_path, placement)) = slot.as_ref()
+            && cached_path == path
+        {
+            return if consume {
+                slot.take().unwrap().1
+            } else {
+                placement.clone()
+            };
+        }
+        let placement = Placement::load(path);
+        if !consume {
+            *slot = Some((path.to_path_buf(), placement.clone()));
+        }
+        placement
+    })
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -145,8 +176,12 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
         .read(cx)
         .directory
         .join("window-state.json");
+    let placement = Placement::load(&path);
+    STARTUP_PLACEMENT.with(|slot| {
+        *slot.borrow_mut() = Some((path, placement.clone()));
+    });
     WindowOptions {
-        window_bounds: Some(Placement::load(&path).bounds(cx)),
+        window_bounds: Some(placement.bounds(cx)),
         window_min_size: Some(size(px(720.), px(480.))),
         ..TitleBar::window_options()
     }
@@ -160,7 +195,7 @@ pub fn restore_main_window(window: &mut Window, cx: &App) {
             .read(cx)
             .directory
             .join("window-state.json");
-        if let Some(state) = Placement::load(&path).native_state() {
+        if let Some(state) = load_cached(&path, false).native_state() {
             window.restore_native_window_state(&state);
         }
     }
@@ -175,7 +210,7 @@ pub(crate) fn track<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Vec
         .read(cx)
         .directory
         .join("window-state.json");
-    let placement = Rc::new(RefCell::new(Placement::load(&path)));
+    let placement = Rc::new(RefCell::new(load_cached(&path, true)));
     let observed = placement.clone();
     let bounds = cx.observe_window_bounds(window, move |_, window, _| {
         observed.borrow_mut().record(

@@ -107,6 +107,58 @@ impl Proxy {
     }
 }
 
+/// Resolves bare credential plugin commands and injects the discovered login
+/// shell `PATH` into the selected context's exec environment without mutating
+/// the process-wide environment.
+pub(crate) fn apply_shell_path(config: &mut Kubeconfig, context: &str, path: Option<&str>) {
+    let Some(path) = path.filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let Some(user) = config
+        .contexts
+        .iter()
+        .find(|entry| entry.name == context)
+        .and_then(|entry| entry.context.as_ref())
+        .and_then(|entry| entry.user.as_deref())
+    else {
+        return;
+    };
+    let Some(auth) = config
+        .auth_infos
+        .iter_mut()
+        .find(|entry| entry.name == user)
+        .and_then(|entry| entry.auth_info.as_mut())
+    else {
+        return;
+    };
+    if let Some(exec) = auth.exec.as_mut() {
+        if let Some(command) = exec.command.as_deref() {
+            let resolved = crate::shell_env::resolve_program(command, Some(path));
+            if resolved != command {
+                exec.command = Some(resolved);
+            }
+        }
+        let env = exec.env.get_or_insert_with(Vec::new);
+        let has_path = env
+            .iter()
+            .any(|entry| entry.get("name").map(String::as_str) == Some("PATH"));
+        if !has_path {
+            env.push(std::collections::HashMap::from([
+                ("name".into(), "PATH".into()),
+                ("value".into(), path.to_owned()),
+            ]));
+        }
+    }
+    if let Some(provider) = auth.auth_provider.as_mut()
+        && let Some(command) = provider.config.get("cmd-path").cloned()
+    {
+        let resolved = crate::shell_env::resolve_program(&command, Some(path));
+        if resolved != command {
+            provider.config.insert("cmd-path".into(), resolved);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "config", rename_all = "snake_case")]
 pub enum MetricsSource {
@@ -328,6 +380,63 @@ mod tests {
             Some("http://new:8080")
         );
         assert!(custom.environment().contains(&("NO_PROXY", String::new())));
+    }
+
+    #[test]
+    fn apply_shell_path_resolves_exec_command_and_preserves_explicit_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("fake-auth-plugin");
+        std::fs::write(&plugin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut config = Kubeconfig::from_yaml(
+            "clusters:\n- name: local\n  cluster:\n    server: https://local\ncontexts:\n- name: demo\n  context:\n    cluster: local\n    user: alice\nusers:\n- name: alice\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: fake-auth-plugin\n",
+        )
+        .unwrap();
+        let search_path = dir.path().to_string_lossy().into_owned();
+        apply_shell_path(&mut config, "demo", Some(&search_path));
+        let exec = config.auth_infos[0]
+            .auth_info
+            .as_ref()
+            .unwrap()
+            .exec
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            exec.command.as_deref(),
+            Some(plugin.to_string_lossy().as_ref())
+        );
+        let env = exec.env.as_ref().unwrap();
+        assert!(env.iter().any(|item| {
+            item.get("name").map(String::as_str) == Some("PATH")
+                && item.get("value").map(String::as_str) == Some(search_path.as_str())
+        }));
+
+        // Explicit PATH configured in kubeconfig is preserved.
+        let mut explicit = Kubeconfig::from_yaml(
+            "clusters:\n- name: local\n  cluster:\n    server: https://local\ncontexts:\n- name: demo\n  context:\n    cluster: local\n    user: alice\nusers:\n- name: alice\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: fake-auth-plugin\n      env:\n      - name: PATH\n        value: /custom/bin\n",
+        )
+        .unwrap();
+        apply_shell_path(&mut explicit, "demo", Some(&search_path));
+        let env = explicit.auth_infos[0]
+            .auth_info
+            .as_ref()
+            .unwrap()
+            .exec
+            .as_ref()
+            .unwrap()
+            .env
+            .as_ref()
+            .unwrap();
+        let path_values: Vec<_> = env
+            .iter()
+            .filter(|item| item.get("name").map(String::as_str) == Some("PATH"))
+            .filter_map(|item| item.get("value").map(String::as_str))
+            .collect();
+        assert_eq!(path_values, ["/custom/bin"]);
     }
 
     #[test]

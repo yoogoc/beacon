@@ -151,7 +151,13 @@ fn command(
     argv: &[String],
     stdin: bool,
 ) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(session.file_program());
+    let merged_path = crate::shell_env::merged_path();
+    let program =
+        crate::shell_env::resolve_program_os(session.file_program(), merged_path.as_deref());
+    let mut command = tokio::process::Command::new(program);
+    if let Some(path) = &merged_path {
+        command.env("PATH", path);
+    }
     command.args([
         "--context",
         session.id().context_name(),

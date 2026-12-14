@@ -25,14 +25,14 @@ fn main() -> anyhow::Result<()> {
         unsafe { std::env::set_var("GPUI_VIEW_RETENTION", "0") };
     }
 
-    // PATH also has to be updated before the logging worker starts, and
-    // before kubeconfig exec credential plugins are looked up on PATH.
-    // A sandboxed app cannot source the user's login-shell configuration.
-    if !cfg!(feature = "app-store") {
-        beacon_kube::shell_env::merge_login_shell_path();
-    }
     let logging = logging::init()?;
     let log_directory = logging.directory.clone();
+    // Probe login-shell PATH off the main thread after logging starts so slow
+    // shell profiles never delay window creation. A sandboxed app cannot source
+    // the user's login-shell configuration.
+    if !cfg!(feature = "app-store") {
+        beacon_kube::shell_env::start_background_login_shell_path();
+    }
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),

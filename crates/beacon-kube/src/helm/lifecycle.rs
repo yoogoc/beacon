@@ -113,7 +113,13 @@ fn chart(chart: &Chart) -> Result<()> {
     Ok(())
 }
 fn command(session: &ClusterSession, namespace: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(session.helm_program());
+    let merged_path = crate::shell_env::merged_path();
+    let program =
+        crate::shell_env::resolve_program_os(session.helm_program(), merged_path.as_deref());
+    let mut command = tokio::process::Command::new(program);
+    if let Some(path) = &merged_path {
+        command.env("PATH", path);
+    }
     command
         .env("HELM_DRIVER", "secret")
         .env("HELM_DEBUG", "false");

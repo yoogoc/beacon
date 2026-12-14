@@ -18,7 +18,12 @@ fn command(
     argv: &[String],
     transport: &crate::connection::Transport,
 ) -> CommandBuilder {
-    let mut command = CommandBuilder::new("kubectl");
+    let merged_path = crate::shell_env::merged_path();
+    let program = crate::shell_env::resolve_program("kubectl", merged_path.as_deref());
+    let mut command = CommandBuilder::new(program);
+    if let Some(path) = &merged_path {
+        command.env("PATH", path);
+    }
     command.args([
         "--context",
         context,
@@ -188,7 +193,12 @@ pub(crate) async fn run(target: Target<'_>, argv: &[String]) -> crate::Result<cr
         what: "kubectl exec failed".into(),
         cause: error.to_string(),
     };
-    let mut command = tokio::process::Command::new("kubectl");
+    let merged_path = crate::shell_env::merged_path();
+    let program = crate::shell_env::resolve_program("kubectl", merged_path.as_deref());
+    let mut command = tokio::process::Command::new(program);
+    if let Some(path) = &merged_path {
+        command.env("PATH", path);
+    }
     command.args([
         "--context",
         target.context,
