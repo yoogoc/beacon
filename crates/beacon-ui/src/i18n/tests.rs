@@ -157,3 +157,80 @@ fn localized_column_headers_keep_persisted_ids_layout_and_canonical_filter_value
         assert_eq!(filters.fields[&crate::filters::Field::PodStatus], "Running");
     });
 }
+
+#[::core::prelude::v1::test]
+fn every_source_i18n_literal_and_message_key_is_registered_in_locales() {
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let registered_text: BTreeSet<&str> = MESSAGES.iter().map(|(source, _)| *source).collect();
+    let mut registered_keys = BTreeSet::new();
+    for entry in fs::read_dir(manifest_dir.join("locales")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let catalog: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for key in catalog.as_object().unwrap().keys() {
+                if key != "_version" {
+                    registered_keys.insert(key.clone());
+                }
+            }
+        }
+    }
+
+    let text_re = regex::Regex::new(r#"i18n::(?:text|input)\(\s*"((?:[^"\\]|\\.)*)""#).unwrap();
+    let msg_re = regex::Regex::new(r#"i18n::message\(\s*"((?:[^"\\]|\\.)*)""#).unwrap();
+    let test_mod_re =
+        regex::Regex::new(r#"#\[cfg\((?:all\()?\s*test\b[^\n]*\n\s*mod\s+\w+\s*\{"#).unwrap();
+
+    fn visit(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !name.contains("tests") && !name.contains("test_support") {
+                    files.push(path);
+                }
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    visit(&manifest_dir.join("src"), &mut files);
+    files.sort();
+
+    let mut missing_texts = Vec::new();
+    let mut missing_keys = Vec::new();
+    for file in files {
+        let content = fs::read_to_string(&file).unwrap();
+        let body = match test_mod_re.find(&content) {
+            Some(matched) => &content[..matched.start()],
+            None => content.as_str(),
+        };
+        for capture in text_re.captures_iter(body) {
+            let literal: String = serde_json::from_str(&format!("\"{}\"", &capture[1])).unwrap();
+            if !registered_text.contains(literal.as_str()) {
+                missing_texts.push(format!("{}: {literal:?}", file.display()));
+            }
+        }
+        for capture in msg_re.captures_iter(body) {
+            let key = &capture[1];
+            if !registered_keys.contains(key) {
+                missing_keys.push(format!("{}: {key:?}", file.display()));
+            }
+        }
+    }
+
+    assert!(
+        missing_texts.is_empty(),
+        "Unregistered i18n::text/input literals:\n{}",
+        missing_texts.join("\n")
+    );
+    assert!(
+        missing_keys.is_empty(),
+        "Unregistered i18n::message keys:\n{}",
+        missing_keys.join("\n")
+    );
+}

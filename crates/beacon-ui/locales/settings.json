@@ -776,6 +776,18 @@
     "en": "Unsaved file edits will be discarded and active file operations will stop.",
     "zh-CN": "未保存的文件修改将被丢弃，正在进行的文件操作将停止。"
   },
+  "settings.unsaved_edits_will_be_discarded_and_active_shells_or_file_operations_will_stop": {
+    "en": "Unsaved edits will be discarded and active shells or file operations will stop.",
+    "zh-CN": "未保存的修改将被丢弃，正在运行的终端或文件操作将停止。"
+  },
+  "settings.close_tab": {
+    "en": "Close tab?",
+    "zh-CN": "关闭标签页？"
+  },
+  "settings.unsaved_edits_will_be_discarded_and_active_shells_in_this_tab_will_stop": {
+    "en": "Unsaved edits will be discarded and active shells in this tab will stop.",
+    "zh-CN": "未保存的修改将被丢弃，此标签页中正在运行的终端将停止。"
+  },
   "settings.close_files": {
     "en": "Close Files?",
     "zh-CN": "关闭文件浏览器？"
@@ -1107,5 +1119,9 @@
   "settings.open_app_store": {
     "en": "Open App Store",
     "zh-CN": "打开 App Store"
+  },
+  "settings.folder": {
+    "en": "Folder",
+    "zh-CN": "文件夹"
   }
 }

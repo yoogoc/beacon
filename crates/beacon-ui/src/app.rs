@@ -633,14 +633,7 @@ impl BeaconApp {
         let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = view.update(cx, |view, cx| {
-                if view.main_window {
-                    view.request_quit(window, cx);
-                } else if view.tabs.iter().any(|tab| matches!(&tab.state,TabState::Files(files) if files.read(cx).pending(cx).is_some())) {
-                    let answer = window.prompt(PromptLevel::Warning,crate::i18n::text("Close workspace?").as_ref(),Some(crate::i18n::text("Unsaved file edits will be discarded and active file operations will stop.").as_ref()),&[PromptButton::cancel(crate::i18n::text("Cancel").as_ref()),PromptButton::ok(crate::i18n::text("Close").as_ref())],cx);
-                    cx.spawn_in(window,async move |_,cx| { if matches!(answer.await,Ok(1)) { let _ = cx.update(|window,_| window.remove_window()); } }).detach();
-                } else {
-                    window.defer(cx, |window, _| window.remove_window());
-                }
+                view.request_close_window(window, cx);
             });
             false
         });
@@ -1275,13 +1268,88 @@ impl BeaconApp {
         Some(tab)
     }
 
+    fn tab_close_warning(&self, tab: &Tab, cx: &App) -> Option<(&'static str, &'static str)> {
+        match &tab.state {
+            TabState::Files(files) if files.read(cx).pending(cx).is_some() => Some((
+                "Close Files?",
+                "Unsaved edits will be discarded and the active file operation will be cancelled.",
+            )),
+            TabState::Connected(view)
+                if !view.read(cx).pending_edits(cx).is_empty()
+                    || view.read(cx).has_active_shell(cx) =>
+            {
+                Some((
+                    "Close tab?",
+                    "Unsaved edits will be discarded and active shells in this tab will stop.",
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.main_window {
+            self.request_quit(window, cx);
+            return;
+        }
+        let has_connected_blockers = self.tabs.iter().any(|tab| {
+            matches!(&tab.state, TabState::Connected(view) if !view.read(cx).pending_edits(cx).is_empty() || view.read(cx).has_active_shell(cx))
+        });
+        let has_file_blockers = self.tabs.iter().any(|tab| {
+            matches!(&tab.state, TabState::Files(files) if files.read(cx).pending(cx).is_some())
+        });
+        if has_connected_blockers || has_file_blockers {
+            let detail = if has_connected_blockers {
+                "Unsaved edits will be discarded and active shells or file operations will stop."
+            } else {
+                "Unsaved file edits will be discarded and active file operations will stop."
+            };
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                crate::i18n::text("Close workspace?").as_ref(),
+                Some(crate::i18n::text(detail).as_ref()),
+                &[
+                    PromptButton::cancel(crate::i18n::text("Cancel").as_ref()),
+                    PromptButton::ok(crate::i18n::text("Close").as_ref()),
+                ],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if matches!(answer.await, Ok(1)) {
+                    let _ = this.update_in(cx, |app, window, cx| {
+                        for tab in &app.tabs {
+                            if let TabState::Files(view) = &tab.state {
+                                view.update(cx, |view, cx| {
+                                    view.close_dialogs(window, cx);
+                                    view.stop(cx);
+                                });
+                            }
+                        }
+                        window.remove_window();
+                    });
+                }
+            })
+            .detach();
+        } else {
+            window.defer(cx, |window, _| window.remove_window());
+        }
+    }
+
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(index)
-            && let TabState::Files(files) = &tab.state
-            && files.read(cx).pending(cx).is_some()
+            && let Some((title, detail)) = self.tab_close_warning(tab, cx)
         {
             let id = tab.id;
-            let answer = window.prompt(PromptLevel::Warning, crate::i18n::text("Close Files?").as_ref(), Some(crate::i18n::text("Unsaved edits will be discarded and the active file operation will be cancelled.").as_ref()), &[PromptButton::cancel(crate::i18n::text("Cancel").as_ref()), PromptButton::ok(crate::i18n::text("Close").as_ref())], cx);
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                crate::i18n::text(title).as_ref(),
+                Some(crate::i18n::text(detail).as_ref()),
+                &[
+                    PromptButton::cancel(crate::i18n::text("Cancel").as_ref()),
+                    PromptButton::ok(crate::i18n::text("Close").as_ref()),
+                ],
+                cx,
+            );
             cx.spawn_in(window, async move |this, cx| {
                 if matches!(answer.await, Ok(1)) {
                     let _ = this.update_in(cx, |app, window, cx| {
@@ -1776,9 +1844,9 @@ impl BeaconApp {
                 .width(px(440.))
                 .button_props(
                     DialogButtonProps::default()
-                        .cancel_text("Cancel")
+                        .cancel_text(crate::i18n::text("Cancel"))
                         .show_cancel(true)
-                        .ok_text("Quit"),
+                        .ok_text(crate::i18n::text("Quit")),
                 )
                 .on_ok(|_, _, cx| {
                     cx.defer(|cx| cx.quit());
@@ -2054,11 +2122,7 @@ impl BeaconApp {
         // control must occlude that hitbox so Windows delivers client clicks
         // to the button instead of treating them as caption interactions.
         let title_bar = TitleBar::new().on_close_window(cx.listener(|view, _, window, cx| {
-            if view.main_window {
-                view.request_quit(window, cx);
-            } else {
-                window.defer(cx, |window, _| window.remove_window());
-            }
+            view.request_close_window(window, cx);
         }));
 
         title_bar.child(

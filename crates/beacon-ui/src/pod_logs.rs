@@ -192,16 +192,22 @@ pub(crate) fn logfmt(text: &str) -> Result<BTreeMap<String, String>, String> {
         let key;
         if rest.starts_with('"') {
             let (quoted_key, tail) = quoted(rest)?;
-            rest = tail
-                .strip_prefix('=')
-                .ok_or("Use field=value; quote values containing spaces.")?;
+            rest = tail.strip_prefix('=').ok_or_else(|| {
+                crate::i18n::text("Use field=value; quote values containing spaces.").to_string()
+            })?;
             key = quoted_key;
         } else {
             let end = rest
                 .find(|ch: char| ch == '=' || ch.is_whitespace())
-                .ok_or("Use field=value; quote values containing spaces.")?;
+                .ok_or_else(|| {
+                    crate::i18n::text("Use field=value; quote values containing spaces.")
+                        .to_string()
+                })?;
             if end == 0 || rest.as_bytes()[end] != b'=' {
-                return Err("Use field=value; quote values containing spaces.".into());
+                return Err(
+                    crate::i18n::text("Use field=value; quote values containing spaces.")
+                        .to_string(),
+                );
             }
             key = rest[..end].to_owned();
             rest = &rest[end + 1..];
@@ -212,7 +218,7 @@ pub(crate) fn logfmt(text: &str) -> Result<BTreeMap<String, String>, String> {
             value = quoted_value;
             rest = tail;
             if rest.chars().next().is_some_and(|ch| !ch.is_whitespace()) {
-                return Err("Separate fields with spaces.".into());
+                return Err(crate::i18n::text("Separate fields with spaces.").to_string());
             }
         } else {
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -223,7 +229,7 @@ pub(crate) fn logfmt(text: &str) -> Result<BTreeMap<String, String>, String> {
         rest = rest.trim_start();
     }
     if fields.is_empty() {
-        Err("No structured fields.".into())
+        Err(crate::i18n::text("No structured fields.").to_string())
     } else {
         Ok(fields)
     }
@@ -238,11 +244,11 @@ fn quoted(rest: &str) -> Result<(String, &str), String> {
         } else if ch == '"' {
             let end = index + 1;
             let value = serde_json::from_str::<String>(&rest[..end])
-                .map_err(|_| "Invalid quoted field value.")?;
+                .map_err(|_| crate::i18n::text("Invalid quoted field value.").to_string())?;
             return Ok((value, &rest[end..]));
         }
     }
-    Err("Unclosed quoted field value.".into())
+    Err(crate::i18n::text("Unclosed quoted field value.").to_string())
 }
 pub(crate) fn predicate_text(predicates: &BTreeMap<String, String>) -> String {
     predicates

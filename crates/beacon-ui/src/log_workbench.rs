@@ -226,13 +226,16 @@ impl LogWorkbench {
                 Ok(None)
             } else {
                 value.trim().parse().map(Some).map_err(|_| {
-                    "Use an RFC3339 time with a timezone, e.g. 2026-10-13T10:00:00Z.".into()
+                    crate::i18n::text(
+                        "Use an RFC3339 time with a timezone, e.g. 2026-10-13T10:00:00Z.",
+                    )
+                    .to_string()
                 })
             }
         };
         match parse(&self.since).and_then(|since| parse(&self.until).map(|until| (since, until))) {
             Ok((since, until)) if since.zip(until).is_some_and(|(since, until)| since > until) => {
-                self.error = Some("From must be before Until.".into())
+                self.error = Some(crate::i18n::text("From must be before Until.").to_string())
             }
             Ok((since, until)) => {
                 self.error = None;
@@ -242,17 +245,15 @@ impl LogWorkbench {
                         &[
                             (
                                 "value0",
-                                (since
-                                    .map(|time| time.to_string())
-                                    .unwrap_or_else(|| "Container start".into()))
-                                .to_string(),
+                                since.map(|time| time.to_string()).unwrap_or_else(|| {
+                                    crate::i18n::text("Container start").to_string()
+                                }),
                             ),
                             (
                                 "value1",
-                                (until
+                                until
                                     .map(|time| time.to_string())
-                                    .unwrap_or_else(|| "Live".into()))
-                                .to_string(),
+                                    .unwrap_or_else(|| crate::i18n::text("Live").to_string()),
                             ),
                         ],
                     )

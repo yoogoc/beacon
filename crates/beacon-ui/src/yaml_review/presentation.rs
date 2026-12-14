@@ -26,12 +26,17 @@ fn count_badge(count: usize, added: bool, cx: &App) -> AnyElement {
         .text_xs()
         .text_color(color)
         .bg(color.opacity(0.1))
-        .child(format!(
-            "{}{} {}",
-            if added { "+" } else { "−" },
-            count,
-            if added { "added" } else { "removed" }
-        ))
+        .child(
+            crate::i18n::message(
+                if added {
+                    "messages.diff_added"
+                } else {
+                    "messages.diff_removed"
+                },
+                &[("count", count.to_string())],
+            )
+            .to_string(),
+        )
         .into_any_element()
 }
 

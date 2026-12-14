@@ -1427,5 +1427,21 @@
   "tools.dismiss_message": {
     "en": "Dismiss message",
     "zh-CN": "关闭提示"
+  },
+  "tools.palette_kinds": {
+    "en": "Kinds",
+    "zh-CN": "资源类型"
+  },
+  "tools.palette_namespaces": {
+    "en": "Namespaces",
+    "zh-CN": "命名空间"
+  },
+  "tools.palette_clusters": {
+    "en": "Clusters",
+    "zh-CN": "集群"
+  },
+  "tools.palette_commands": {
+    "en": "Commands",
+    "zh-CN": "命令"
   }
 }

@@ -76,7 +76,12 @@ impl SourcesView {
             let id = id.clone();
             let directory = directory.clone();
             dialog.title(crate::i18n::message("messages.remove_name", &[("name", (name).to_string())]).to_string())
-                .button_props(gpui_kit::component::dialog::DialogButtonProps::default().cancel_text("Cancel").show_cancel(true).ok_text("Remove source"))
+                .button_props(
+                    gpui_kit::component::dialog::DialogButtonProps::default()
+                        .cancel_text(crate::i18n::text("Cancel"))
+                        .show_cancel(true)
+                        .ok_text(crate::i18n::text("Remove source")),
+                )
                 .child(div().text_sm().child(crate::i18n::text(if imported { "Remove this source and Beacon’s saved kubeconfig copy. Existing connections stay open until you disconnect." } else { "Remove this source from Beacon. Original files and existing connections stay in place." })))
                 .on_ok(move |_, window, cx| {
                     let mut preferences = settings::store(cx).read(cx).preferences.clone();

@@ -711,5 +711,17 @@
   "messages.aggregate_stream_limit": {
     "en": "Showing %{shown} of %{total} matching log streams (limit %{limit}). Narrow the label or container filter to view others.",
     "zh-CN": "正在显示 %{total} 个匹配日志流中的 %{shown} 个（上限 %{limit}）。请缩小标签或容器筛选范围以查看其他日志。"
+  },
+  "messages.use_namespace_name": {
+    "en": "Use namespace \"%{name}\"",
+    "zh-CN": "使用命名空间“%{name}”"
+  },
+  "messages.diff_added": {
+    "en": "+%{count} added",
+    "zh-CN": "+%{count} 新增"
+  },
+  "messages.diff_removed": {
+    "en": "−%{count} removed",
+    "zh-CN": "−%{count} 删除"
   }
 }
