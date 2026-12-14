@@ -45,7 +45,7 @@ Beacon connects to every context in your kubeconfig, lists any kind the cluster
 serves including CRDs, streams logs, forwards ports, opens a shell in a
 container, and edits objects with server-side apply.
 """
-homepage = "https://github.com/yoogo/beacon"
+homepage = "https://github.com/yoogoc/beacon"
 authors = ["yoogo"]
 category = "DeveloperTool"
 
