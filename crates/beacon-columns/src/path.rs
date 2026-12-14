@@ -21,7 +21,76 @@
 //! That is what kubectl shows for a path that matches nothing, and it is much
 //! better than a plausible wrong value.
 
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use k8s_openapi::jiff::Timestamp;
 use serde_json::Value;
+use std::sync::Arc;
+
+/// A pre-parsed JSONPath expression so table columns do not re-parse on every cell.
+#[derive(Debug, Clone)]
+pub(crate) struct Compiled {
+    segments: Arc<[Segment]>,
+}
+
+impl Compiled {
+    pub(crate) fn parse(expression: &str) -> Option<Self> {
+        Some(Self {
+            segments: parse(expression)?.into(),
+        })
+    }
+
+    pub(crate) fn is_metadata(&self) -> bool {
+        matches!(self.segments.first(), Some(Segment::Field(name)) if name == "metadata")
+    }
+
+    pub(crate) fn evaluate<'a>(&self, object: &'a Value) -> Vec<&'a Value> {
+        evaluate_segments(&self.segments, object)
+    }
+
+    /// Evaluates common `.metadata.*` paths directly against typed `ObjectMeta`
+    /// without serializing the entire struct to JSON.
+    pub(crate) fn evaluate_metadata_fast(&self, metadata: &ObjectMeta) -> Option<MetadataFast> {
+        if !self.is_metadata() {
+            return None;
+        }
+        match &self.segments[1..] {
+            [Segment::Field(field)] => match field.as_str() {
+                "name" => Some(MetadataFast::Text(metadata.name.clone())),
+                "namespace" => Some(MetadataFast::Text(metadata.namespace.clone())),
+                "uid" => Some(MetadataFast::Text(metadata.uid.clone())),
+                "resourceVersion" => Some(MetadataFast::Text(metadata.resource_version.clone())),
+                "generation" => Some(MetadataFast::Text(
+                    metadata.generation.map(|value| value.to_string()),
+                )),
+                "creationTimestamp" => Some(MetadataFast::Timestamp(
+                    metadata.creation_timestamp.as_ref().map(|time| time.0),
+                )),
+                "deletionTimestamp" => Some(MetadataFast::Timestamp(
+                    metadata.deletion_timestamp.as_ref().map(|time| time.0),
+                )),
+                _ => None,
+            },
+            [Segment::Field(map), Segment::Field(key)] if map == "labels" => Some(
+                MetadataFast::Text(metadata.labels.as_ref().and_then(|m| m.get(key)).cloned()),
+            ),
+            [Segment::Field(map), Segment::Field(key)] if map == "annotations" => {
+                Some(MetadataFast::Text(
+                    metadata
+                        .annotations
+                        .as_ref()
+                        .and_then(|m| m.get(key))
+                        .cloned(),
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) enum MetadataFast {
+    Text(Option<String>),
+    Timestamp(Option<Timestamp>),
+}
 
 /// Selects the nodes an expression matches, in document order.
 ///
@@ -31,9 +100,12 @@ pub fn evaluate<'a>(expression: &str, object: &'a Value) -> Vec<&'a Value> {
     let Some(segments) = parse(expression) else {
         return Vec::new();
     };
+    evaluate_segments(&segments, object)
+}
 
+fn evaluate_segments<'a>(segments: &[Segment], object: &'a Value) -> Vec<&'a Value> {
     let mut selected = vec![object];
-    for segment in &segments {
+    for segment in segments {
         let mut next = Vec::new();
         for node in selected {
             segment.select(node, &mut next);
@@ -44,6 +116,34 @@ pub fn evaluate<'a>(expression: &str, object: &'a Value) -> Vec<&'a Value> {
         selected = next;
     }
     selected
+}
+
+/// Evaluates a JSONPath expression for its underlying timestamp (used for
+/// sorting both `Timestamp` and `Date` CRD columns without serializing
+/// `ObjectMeta` for `.metadata.creationTimestamp`).
+pub fn timestamp(expression: &str, metadata: &ObjectMeta, data: &Value) -> Option<Timestamp> {
+    let compiled = Compiled::parse(expression)?;
+    if let Some(fast) = compiled.evaluate_metadata_fast(metadata) {
+        return match fast {
+            MetadataFast::Timestamp(ts) => ts,
+            MetadataFast::Text(text) => text
+                .filter(|value| !value.starts_with("0001-"))
+                .and_then(|value| value.parse().ok()),
+        };
+    }
+    let rebuilt;
+    let root = if compiled.is_metadata() {
+        rebuilt = serde_json::json!({ "metadata": metadata });
+        &rebuilt
+    } else {
+        data
+    };
+    compiled
+        .evaluate(root)
+        .first()
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.starts_with("0001-"))
+        .and_then(|value| value.parse().ok())
 }
 
 /// The first field name in a path, which decides what the path is rooted at.

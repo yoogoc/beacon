@@ -2920,7 +2920,12 @@ impl ClusterView {
             .delegate()
             .field_filter(field)
             .map(str::to_owned);
-        let types = self.field_picker_values(field, cx);
+        let open = self.filter_menu_open == Some(field);
+        let types = if open {
+            self.field_picker_values(field, cx)
+        } else {
+            Vec::new()
+        };
         let label = selected.clone().unwrap_or_else(|| "All".to_string());
         let input = self.picker_search.clone();
         let search = OptionSearch::new(input.read(cx).value().as_ref());
@@ -2929,7 +2934,7 @@ impl ClusterView {
 
         Popover::new(SharedString::from(format!("filter-{field:?}")))
             .p_1p5()
-            .open(self.filter_menu_open == Some(field))
+            .open(open)
             .track_focus(&input.read(cx).focus_handle(cx))
             .on_open_change(move |open, window, cx| {
                 let _ = opening.update(cx, |view, cx| {

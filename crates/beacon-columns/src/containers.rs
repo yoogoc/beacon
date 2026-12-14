@@ -153,8 +153,7 @@ pub fn summarize(data: &Value) -> Vec<ContainerSummary> {
     result
 }
 
-pub fn description(data: &Value) -> String {
-    let containers = summarize(data);
+pub fn describe(containers: &[ContainerSummary]) -> String {
     if containers.is_empty() {
         return "<none>".into();
     }
@@ -163,6 +162,10 @@ pub fn description(data: &Value) -> String {
         .map(ContainerSummary::description)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn description(data: &Value) -> String {
+    describe(&summarize(data))
 }
 
 #[cfg(test)]

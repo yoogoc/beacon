@@ -259,14 +259,20 @@ pub struct ColumnDef {
     pub header: String,
     pub width: ColumnWidth,
     pub source: ColumnSource,
+    compiled_path: Option<path::Compiled>,
 }
 
 impl ColumnDef {
     pub fn new(header: impl Into<String>, width: ColumnWidth, source: ColumnSource) -> Self {
+        let compiled_path = match &source {
+            ColumnSource::JsonPath { expression, .. } => path::Compiled::parse(expression),
+            _ => None,
+        };
         Self {
             header: header.into(),
             width,
             source,
+            compiled_path,
         }
     }
 
@@ -284,28 +290,109 @@ impl ColumnDef {
                 .map(|created| CellValue::text(format_age(created, cell.now)))
                 .unwrap_or_default(),
             ColumnSource::JsonPath { expression, kind } => {
-                Self::resolve_path(expression, *kind, cell)
+                Self::resolve_path(self.compiled_path.as_ref(), expression, *kind, cell)
             }
             ColumnSource::Computed(compute) => compute(cell),
         }
     }
 
-    fn resolve_path(expression: &str, kind: PathKind, cell: &Cell<'_>) -> CellValue {
-        // `data` is the object without its metadata, so a path rooted at
-        // `metadata` has to be answered from the typed struct instead. That is
-        // rare enough to be worth a serialization when it happens -- and CRDs
-        // do write `.metadata.creationTimestamp` for their Age column -- and
-        // nothing at all when it does not.
-        let rebuilt;
-        let root = match path::root(expression).as_deref() {
-            Some("metadata") => {
-                rebuilt = serde_json::json!({ "metadata": cell.metadata });
-                &rebuilt
+    /// Resolves a `Timestamp` or `Date` JSONPath column's underlying instant using
+    /// the pre-compiled path when available.
+    pub fn resolve_timestamp(&self, metadata: &ObjectMeta, data: &Value) -> Option<Timestamp> {
+        let ColumnSource::JsonPath {
+            expression,
+            kind: PathKind::Timestamp | PathKind::Date,
+        } = &self.source
+        else {
+            return None;
+        };
+        if let Some(compiled) = &self.compiled_path {
+            if let Some(fast) = compiled.evaluate_metadata_fast(metadata) {
+                return match fast {
+                    path::MetadataFast::Timestamp(ts) => ts,
+                    path::MetadataFast::Text(text) => text
+                        .filter(|value| !value.starts_with("0001-"))
+                        .and_then(|value| value.parse().ok()),
+                };
             }
-            _ => cell.data,
+            let rebuilt;
+            let root = if compiled.is_metadata() {
+                rebuilt = serde_json::json!({ "metadata": metadata });
+                &rebuilt
+            } else {
+                data
+            };
+            return compiled
+                .evaluate(root)
+                .first()
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.starts_with("0001-"))
+                .and_then(|value| value.parse().ok());
+        }
+        path::timestamp(expression, metadata, data)
+    }
+
+    fn resolve_path(
+        compiled: Option<&path::Compiled>,
+        expression: &str,
+        kind: PathKind,
+        cell: &Cell<'_>,
+    ) -> CellValue {
+        let owned;
+        let compiled = match compiled {
+            Some(compiled) => compiled,
+            None => match path::Compiled::parse(expression) {
+                Some(parsed) => {
+                    owned = parsed;
+                    &owned
+                }
+                None => return CellValue::Missing,
+            },
         };
 
-        let nodes = path::evaluate(expression, root);
+        if let Some(fast) = compiled.evaluate_metadata_fast(cell.metadata) {
+            return match fast {
+                path::MetadataFast::Timestamp(ts) => match (ts, kind) {
+                    (Some(ts), PathKind::Date) => {
+                        CellValue::text(format_duration(cell.now.duration_since(ts).as_secs()))
+                    }
+                    (Some(ts), PathKind::Timestamp) => {
+                        CellValue::text(ts.strftime("%Y-%m-%d %H:%M:%S UTC").to_string())
+                    }
+                    (Some(ts), PathKind::Value) => CellValue::text(ts.to_string()),
+                    (None, _) => CellValue::Missing,
+                },
+                path::MetadataFast::Text(text) => match (text, kind) {
+                    (Some(text), PathKind::Date) => match text.parse::<Timestamp>() {
+                        Ok(ts) => {
+                            CellValue::text(format_duration(cell.now.duration_since(ts).as_secs()))
+                        }
+                        Err(_) => CellValue::text(text),
+                    },
+                    (Some(text), PathKind::Timestamp) if text.starts_with("0001-") => {
+                        CellValue::Missing
+                    }
+                    (Some(text), PathKind::Timestamp) => match text.parse::<Timestamp>() {
+                        Ok(ts) => CellValue::text(ts.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()),
+                        Err(_) => CellValue::text(text),
+                    },
+                    (Some(text), PathKind::Value) => CellValue::text(text),
+                    (None, _) => CellValue::Missing,
+                },
+            };
+        }
+
+        // `data` is the object without its metadata, so a path rooted at
+        // `metadata` that fell past the typed fast path serializes metadata on demand.
+        let rebuilt;
+        let root = if compiled.is_metadata() {
+            rebuilt = serde_json::json!({ "metadata": cell.metadata });
+            &rebuilt
+        } else {
+            cell.data
+        };
+
+        let nodes = compiled.evaluate(root);
         match kind {
             PathKind::Value => CellValue::from_nodes(&nodes),
             PathKind::Date => CellValue::from_date(&nodes, cell.now),

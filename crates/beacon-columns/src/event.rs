@@ -60,7 +60,11 @@ pub fn column_set(namespaced: bool) -> ColumnSet {
         "Last Seen",
         ColumnWidth::Fixed(88.0),
         ColumnSource::Computed(|cell| {
-            CellValue::text(EventSummary::read(cell.data, cell.now).last_seen)
+            CellValue::text(
+                last_seen(cell.data)
+                    .map(|at| format_duration(cell.now.duration_since(at).as_secs()))
+                    .unwrap_or_default(),
+            )
         }),
     )];
 
@@ -77,28 +81,28 @@ pub fn column_set(namespaced: bool) -> ColumnSet {
             "Type",
             ColumnWidth::Fixed(88.0),
             ColumnSource::Computed(|cell| {
-                CellValue::text(EventSummary::read(cell.data, cell.now).kind)
+                CellValue::text(text(cell.data, &["type"]).unwrap_or_default())
             }),
         ),
         ColumnDef::new(
             "Reason",
             ColumnWidth::Fixed(168.0),
             ColumnSource::Computed(|cell| {
-                CellValue::text(EventSummary::read(cell.data, cell.now).reason)
+                CellValue::text(text(cell.data, &["reason"]).unwrap_or_default())
             }),
         ),
         ColumnDef::new(
             "Object",
             ColumnWidth::Flex(1.6),
             ColumnSource::Computed(|cell| {
-                CellValue::text(EventSummary::read(cell.data, cell.now).object)
+                CellValue::text(involved_object(cell.data).unwrap_or_default())
             }),
         ),
         ColumnDef::new(
             "Message",
             ColumnWidth::Flex(4.0),
             ColumnSource::Computed(|cell| {
-                CellValue::text(EventSummary::read(cell.data, cell.now).message)
+                CellValue::text(text(cell.data, &["message"]).unwrap_or_default())
             }),
         ),
     ]);
@@ -114,7 +118,7 @@ pub fn column_set(namespaced: bool) -> ColumnSet {
 /// event that happened exactly once under the old API. Reading them in the
 /// wrong order shows when a repeating event *started*, which for a pod that
 /// has been failing for a week is five days wrong.
-fn last_seen(data: &Value) -> Option<Timestamp> {
+pub fn last_seen(data: &Value) -> Option<Timestamp> {
     let candidates = [
         &["series", "lastObservedTime"][..],
         &["lastTimestamp"][..],

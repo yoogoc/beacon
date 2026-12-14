@@ -34,7 +34,9 @@ use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fmt::Write as _,
     sync::Arc,
 };
 
@@ -137,14 +139,64 @@ pub(crate) struct ColumnChoice {
     pub pin: ColumnPin,
 }
 
+struct RowCache {
+    object: Arc<DynamicObject>,
+    pod_snapshot: Option<beacon_columns::pod::PodSnapshot>,
+    containers: Option<(Arc<[beacon_columns::containers::ContainerSummary]>, String)>,
+}
+
+fn with_cache_entry<R>(
+    row_cache: &RefCell<HashMap<ObjectRef, RowCache>>,
+    key: &ObjectRef,
+    object: &Arc<DynamicObject>,
+    read: impl FnOnce(&mut RowCache) -> R,
+) -> R {
+    let mut cache = row_cache.borrow_mut();
+    let entry = match cache.get_mut(key) {
+        Some(entry) if Arc::ptr_eq(&entry.object, object) => entry,
+        _ => cache
+            .entry(key.clone())
+            .insert_entry(RowCache {
+                object: Arc::clone(object),
+                pod_snapshot: None,
+                containers: None,
+            })
+            .into_mut(),
+    };
+    read(entry)
+}
+
+fn cached_pod_status(
+    row_cache: &RefCell<HashMap<ObjectRef, RowCache>>,
+    key: &ObjectRef,
+    object: &Arc<DynamicObject>,
+) -> String {
+    with_cache_entry(row_cache, key, object, |entry| {
+        entry
+            .pod_snapshot
+            .get_or_insert_with(|| beacon_columns::pod::snapshot(&object.metadata, &object.data))
+            .status
+            .clone()
+    })
+}
+
+fn is_pod_column_set(columns: &ColumnSet) -> bool {
+    columns
+        .columns
+        .iter()
+        .any(|column| matches!(column.source, ColumnSource::Containers))
+}
+
 pub struct ResourceTable {
     context_view: Option<WeakEntity<ClusterView>>,
     selection_column: bool,
     columns: ColumnSet,
+    is_pod_table: bool,
     column_ids: Vec<String>,
     display_columns: Vec<ResourceColumn>,
     layout: ColumnLayout,
     store: ResourceStore,
+    row_cache: RefCell<HashMap<ObjectRef, RowCache>>,
     pod_owners: crate::owners::ResolvedOwners,
     owner_session: Option<Arc<ClusterSession>>,
     owner_lookup: Option<Task<()>>,
@@ -240,6 +292,7 @@ impl ResourceTable {
         self.reindex();
     }
     pub fn new(columns: ColumnSet) -> Self {
+        let is_pod_table = is_pod_column_set(&columns);
         let column_ids = column_ids(&columns);
         let display_columns = std::iter::once(ResourceColumn::Selection)
             .chain((0..columns.len()).map(ResourceColumn::Data))
@@ -248,10 +301,12 @@ impl ResourceTable {
             context_view: None,
             selection_column: true,
             columns,
+            is_pod_table,
             column_ids,
             display_columns,
             layout: ColumnLayout::default(),
             store: ResourceStore::new(),
+            row_cache: RefCell::new(HashMap::new()),
             pod_owners: Default::default(),
             owner_session: None,
             owner_lookup: None,
@@ -881,6 +936,7 @@ impl ResourceTable {
             // A cluster-wide watch is the only one feeding the table, so
             // Reset can keep meaning what it says.
             if self.store.apply_batch(batch) {
+                self.prune_row_cache();
                 self.reindex();
             }
             return;
@@ -904,6 +960,7 @@ impl ResourceTable {
         }
 
         if self.store.apply_batch(expanded) {
+            self.prune_row_cache();
             self.reindex();
         }
     }
@@ -966,6 +1023,15 @@ impl ResourceTable {
     }
 
     pub(crate) fn filter_values(&self, field: Field) -> Vec<String> {
+        if field == Field::PodStatus {
+            return self
+                .store
+                .iter()
+                .map(|(key, object)| self.pod_status(key, object))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         self.store
             .iter()
             .flat_map(|(_, object)| field.values(object, self.now))
@@ -1101,11 +1167,13 @@ impl ResourceTable {
     /// Keeping the old rows visible while the new watch lists would show one
     /// namespace's pods under another namespace's heading.
     pub fn reset(&mut self, columns: ColumnSet) {
+        self.is_pod_table = is_pod_column_set(&columns);
         self.column_ids = column_ids(&columns);
         self.layout = Default::default();
         self.columns = columns;
         self.rebuild_display_columns();
         self.store = ResourceStore::new();
+        self.row_cache.borrow_mut().clear();
         self.pod_owners.clear();
         self.owner_lookup = None;
         self.rows.clear();
@@ -1124,6 +1192,7 @@ impl ResourceTable {
     /// already on screen and correct.
     pub fn set_columns(&mut self, columns: ColumnSet) {
         self.layout = self.layout_snapshot();
+        self.is_pod_table = is_pod_column_set(&columns);
         self.column_ids = column_ids(&columns);
         self.columns = columns;
         self.rebuild_display_columns();
@@ -1226,6 +1295,66 @@ impl ResourceTable {
         });
     }
 
+    fn prune_row_cache(&self) {
+        let mut cache = self.row_cache.borrow_mut();
+        cache.retain(|key, entry| {
+            self.store
+                .get(key)
+                .is_some_and(|current| Arc::ptr_eq(&entry.object, current))
+        });
+    }
+
+    fn with_row_cache<R>(
+        &self,
+        key: &ObjectRef,
+        object: &Arc<DynamicObject>,
+        read: impl FnOnce(&mut RowCache) -> R,
+    ) -> R {
+        with_cache_entry(&self.row_cache, key, object, read)
+    }
+
+    fn pod_status(&self, key: &ObjectRef, object: &Arc<DynamicObject>) -> String {
+        cached_pod_status(&self.row_cache, key, object)
+    }
+
+    fn pod_cell(
+        &self,
+        header: &str,
+        key: &ObjectRef,
+        object: &Arc<DynamicObject>,
+    ) -> Option<CellValue> {
+        if !matches!(header, "Ready" | "Status" | "Restarts") {
+            return None;
+        }
+        let now = self.now;
+        Some(self.with_row_cache(key, object, |entry| {
+            let snap = entry.pod_snapshot.get_or_insert_with(|| {
+                beacon_columns::pod::snapshot(&object.metadata, &object.data)
+            });
+            match header {
+                "Ready" => CellValue::text(snap.ready.clone()),
+                "Status" => CellValue::text(snap.status.clone()),
+                "Restarts" => CellValue::text(snap.restarts_text(now)),
+                _ => unreachable!(),
+            }
+        }))
+    }
+
+    fn containers_summary(
+        &self,
+        key: &ObjectRef,
+        object: &Arc<DynamicObject>,
+    ) -> (Arc<[beacon_columns::containers::ContainerSummary]>, String) {
+        self.with_row_cache(key, object, |entry| {
+            let (containers, summary) = entry.containers.get_or_insert_with(|| {
+                let summarized = beacon_columns::containers::summarize(&object.data);
+                let description = beacon_columns::containers::describe(&summarized);
+                (summarized.into(), description)
+            });
+            (Arc::clone(containers), summary.clone())
+        })
+    }
+
     /// The keys that survive the filter, each with its match score.
     ///
     /// An empty filter scores everything zero, which costs one pass and keeps
@@ -1233,31 +1362,38 @@ impl ResourceTable {
     fn matching(&mut self) -> Vec<(u32, ObjectRef)> {
         let filters = &self.field_filters;
         let labels = &self.label_selector;
+        let row_cache = &self.row_cache;
         let now = self.now;
-        let accepts = |object: &DynamicObject| {
+        let accepts = |key: &ObjectRef, object: &Arc<DynamicObject>| {
             labels.matches(object.metadata.labels.as_ref())
-                && filters
-                    .iter()
-                    .all(|(field, value)| field.values(object, now).contains(value))
+                && filters.iter().all(|(field, value)| {
+                    if *field == Field::PodStatus {
+                        cached_pod_status(row_cache, key, object) == *value
+                    } else {
+                        field.values(object, now).contains(value)
+                    }
+                })
         };
         if self.filter.is_empty() {
             return self
                 .store
                 .iter()
-                .filter(|(_, object)| accepts(object))
+                .filter(|(key, object)| accepts(key, object))
                 .map(|(key, _)| (0, key.clone()))
                 .collect();
         }
 
         let pattern = Pattern::parse(&self.filter, CaseMatching::Smart, Normalization::Smart);
         let mut buffer = Vec::new();
+        let mut haystack = String::new();
         let mut matched = Vec::new();
 
         for (key, object) in self.store.iter() {
-            if !accepts(object) {
+            if !accepts(key, object) {
                 continue;
             }
-            let haystack = key.to_string();
+            haystack.clear();
+            let _ = write!(&mut haystack, "{key}");
             if let Some(score) =
                 pattern.score(Utf32Str::new(&haystack, &mut buffer), &mut self.matcher)
             {
@@ -1276,25 +1412,38 @@ impl ResourceTable {
         // text puts them next to each other and in the wrong order.
         if matches!(column.source, ColumnSource::Age) {
             return match &object.metadata.creation_timestamp {
-                Some(created) => SortKey::Number(created.0.as_second()),
+                Some(created) => SortKey::Number(i128::from(created.0.as_second()) * SORT_SCALE),
                 None => SortKey::Missing,
             };
         }
 
-        // Absolute execution times sort by the underlying instant. Display
-        // strings begin with the year, which the numeric cell sorter alone
-        // would mistake for the entire value.
-        if let ColumnSource::JsonPath {
-            expression,
-            kind: PathKind::Timestamp,
-        } = &column.source
+        // Metrics columns have exact numeric measurements available directly,
+        // avoiding rounding ties between formatted strings such as `1.4Gi`.
+        if column.header == "Memory"
+            && matches!(column.source, ColumnSource::Computed(_))
+            && let Some(usage) = self.usage(key)
         {
-            return beacon_columns::path::evaluate(expression, &object.data)
-                .first()
-                .and_then(|value| value.as_str())
-                .filter(|value| !value.starts_with("0001-"))
-                .and_then(|value| value.parse::<Timestamp>().ok())
-                .map(|time| SortKey::Number(time.as_second()))
+            return SortKey::Number(i128::from(usage.memory_bytes) * SORT_SCALE);
+        }
+        if column.header == "CPU"
+            && matches!(column.source, ColumnSource::Computed(_))
+            && let Some(usage) = self.usage(key)
+        {
+            return SortKey::Number(i128::from(usage.cpu_millis) * SORT_SCALE);
+        }
+
+        // Absolute execution times and CRD date columns sort by the underlying
+        // instant rather than formatted text or truncated duration units.
+        if matches!(
+            &column.source,
+            ColumnSource::JsonPath {
+                kind: PathKind::Timestamp | PathKind::Date,
+                ..
+            }
+        ) {
+            return column
+                .resolve_timestamp(&object.metadata, &object.data)
+                .map(|time| SortKey::Number(i128::from(time.as_second()) * SORT_SCALE))
                 .unwrap_or(SortKey::Missing);
         }
 
@@ -1305,7 +1454,7 @@ impl ResourceTable {
         &self,
         column: &ColumnDef,
         key: &ObjectRef,
-        object: &DynamicObject,
+        object: &Arc<DynamicObject>,
     ) -> CellValue {
         if is_pod_owner_column(column) && !self.pod_owners.is_empty() {
             let owners = crate::owners::displayed_owners(object, &self.pod_owners);
@@ -1318,6 +1467,16 @@ impl ResourceTable {
                         .join(", "),
                 );
             }
+        }
+        if self.is_pod_table
+            && matches!(column.source, ColumnSource::Computed(_))
+            && let Some(value) = self.pod_cell(&column.header, key, object)
+        {
+            return value;
+        }
+        if matches!(column.source, ColumnSource::Containers) {
+            let (_, summary) = self.containers_summary(key, object);
+            return CellValue::text(summary);
         }
         column.resolve(&Cell {
             metadata: &object.metadata,
@@ -1444,17 +1603,26 @@ fn is_pod_owner_column(column: &ColumnDef) -> bool {
     column.header == "Owner" && matches!(column.source, ColumnSource::Computed(_))
 }
 
+/// Fixed-point multiplier for `SortKey::Number` so integers, decimals and
+/// scaled Kubernetes quantities share one total order without floating-point NaN.
+const SORT_SCALE: i128 = 1_000_000;
+
 /// What a cell sorts by.
 ///
-/// Cells are strings, but plenty of them are numbers wearing a suffix --
-/// `5 (8d ago)`, `2/3`. Sorting those as text puts `10` before `5`, which reads
-/// as a broken sort rather than as a subtle one.
+/// Cells are strings, but plenty of them carry structured values -- memory and
+/// storage quantities (`800Ki`, `1.9Gi`), IP addresses (`10.0.2.1`), durations
+/// (`45s`, `2d`), ratios (`2/3`), or numbers wearing a suffix (`5 (8d ago)`).
+/// Sorting those as plain text or leading integers produces visibly inverted
+/// orders.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum SortKey {
-    /// Whole numbers only -- a leading run of digits, or a timestamp in
-    /// seconds. Nothing a cell contains needs a fraction, and integers keep
-    /// this totally ordered.
-    Number(i64),
+    /// Scaled fixed-point number (value * `SORT_SCALE`): covers integers,
+    /// decimals, timestamps, byte quantities and durations in seconds.
+    Number(i128),
+    /// Ratios such as `Ready` (`1/2`, `2/2`, `10/10`).
+    Ratio(i64, i64),
+    /// IPv4 and IPv6 addresses in network byte order.
+    Ip(std::net::IpAddr),
     Text(String),
     /// Absent values sort after everything else, so an ascending sort leads
     /// with the rows that have something to show.
@@ -1466,16 +1634,152 @@ impl SortKey {
         match value {
             CellValue::Missing => Self::Missing,
             CellValue::Text(text) => {
+                let trimmed = text.trim();
+                if let Some(ip) = parse_ip(trimmed) {
+                    return Self::Ip(ip);
+                }
+                if let Some((ready, total)) = parse_ratio(trimmed) {
+                    return Self::Ratio(ready, total);
+                }
+                if let Some(bytes) = parse_quantity_scaled(trimmed) {
+                    return Self::Number(bytes);
+                }
+                if let Some(seconds) = parse_duration_seconds(trimmed) {
+                    return Self::Number(seconds.saturating_mul(SORT_SCALE));
+                }
+                if let Some(scaled) = parse_decimal_scaled(trimmed) {
+                    return Self::Number(scaled);
+                }
                 // A number long enough to overflow is not a number anybody is
                 // sorting by; let it fall through to a text comparison.
-                let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
-                match digits.parse::<i64>() {
-                    Ok(number) => Self::Number(number),
-                    Err(_) => Self::Text(text.to_lowercase()),
+                let digits_end = trimmed
+                    .find(|ch: char| !ch.is_ascii_digit())
+                    .unwrap_or(trimmed.len());
+                if digits_end > 0
+                    && let Ok(number) = trimmed[..digits_end].parse::<i64>()
+                {
+                    return Self::Number(i128::from(number) * SORT_SCALE);
                 }
+                Self::Text(text.to_lowercase())
             }
         }
     }
+}
+
+fn parse_ip(text: &str) -> Option<std::net::IpAddr> {
+    if let Ok(ip) = text.parse::<std::net::IpAddr>() {
+        return Some(ip);
+    }
+    let mut parts = text.split(',').map(str::trim);
+    let first = parts.next()?.parse::<std::net::IpAddr>().ok()?;
+    if parts.all(|part| part.parse::<std::net::IpAddr>().is_ok()) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+fn parse_ratio(text: &str) -> Option<(i64, i64)> {
+    let (left, right) = text.split_once('/')?;
+    if left.is_empty()
+        || right.is_empty()
+        || !left.bytes().all(|b| b.is_ascii_digit())
+        || !right.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some((left.parse().ok()?, right.parse().ok()?))
+}
+
+fn parse_decimal_scaled(text: &str) -> Option<i128> {
+    if text.is_empty() {
+        return None;
+    }
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, frac) = match rest.split_once('.') {
+        Some((w, f)) if !w.is_empty() && !f.is_empty() => (w, f),
+        Some(_) => return None,
+        None => (rest, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !frac.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole_val = whole.parse::<i128>().ok()?;
+    let mut frac_scaled: i128 = 0;
+    let mut factor: i128 = SORT_SCALE / 10;
+    for byte in frac.bytes() {
+        if factor == 0 {
+            break;
+        }
+        frac_scaled += i128::from(byte - b'0') * factor;
+        factor /= 10;
+    }
+    let total = whole_val
+        .checked_mul(SORT_SCALE)?
+        .checked_add(frac_scaled)?;
+    Some(if negative { -total } else { total })
+}
+
+fn parse_quantity_scaled(text: &str) -> Option<i128> {
+    let split = text.find(|ch: char| !ch.is_ascii_digit() && ch != '.' && ch != '-')?;
+    let (number, unit) = text.split_at(split);
+    if number.is_empty() || unit.is_empty() {
+        return None;
+    }
+    let multiplier: i128 = match unit {
+        "B" => 1,
+        "Ki" => 1_024,
+        "Mi" => 1_024 * 1_024,
+        "Gi" => 1_024 * 1_024 * 1_024,
+        "Ti" => 1_024_i128.pow(4),
+        "Pi" => 1_024_i128.pow(5),
+        "Ei" => 1_024_i128.pow(6),
+        "k" | "K" | "KB" => 1_000,
+        "M" | "MB" => 1_000_000,
+        "G" | "GB" => 1_000_000_000,
+        "T" | "TB" => 1_000_000_000_000,
+        "P" | "PB" => 1_000_000_000_000_000,
+        "E" | "EB" => 1_000_000_000_000_000_000,
+        _ => return None,
+    };
+    parse_decimal_scaled(number)?.checked_mul(multiplier)
+}
+
+fn parse_duration_seconds(text: &str) -> Option<i128> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut rest = text;
+    let mut total: i128 = 0;
+    let mut matched = false;
+    while !rest.is_empty() {
+        let digits_end = rest.find(|ch: char| !ch.is_ascii_digit()).unwrap_or(0);
+        if digits_end == 0 {
+            return None;
+        }
+        let amount = rest[..digits_end].parse::<i128>().ok()?;
+        let after = &rest[digits_end..];
+        let mut chars = after.chars();
+        let unit = chars.next()?;
+        let seconds: i128 = match unit {
+            's' => 1,
+            'm' => 60,
+            'h' => 3_600,
+            'd' => 86_400,
+            'y' => 365 * 86_400,
+            _ => return None,
+        };
+        total = total.checked_add(amount.checked_mul(seconds)?)?;
+        rest = chars.as_str();
+        matched = true;
+    }
+    matched.then_some(total)
 }
 
 impl TableDelegate for ResourceTable {
@@ -1725,10 +2029,52 @@ impl TableDelegate for ResourceTable {
                 )
                 .into_any_element();
         }
-        let Some((definition, value)) = self
-            .data_column(column)
-            .and_then(|column| self.cell(row, column))
-        else {
+        let Some(data_column) = self.data_column(column) else {
+            return h_flex().into_any_element();
+        };
+        let Some(definition) = self.columns.columns.get(data_column) else {
+            return h_flex().into_any_element();
+        };
+
+        if matches!(definition.source, ColumnSource::Containers) {
+            let Some(key) = self.key_at(row) else {
+                return h_flex().into_any_element();
+            };
+            let Some(object) = self.object(key) else {
+                return h_flex().into_any_element();
+            };
+            let (containers, summary) = self.containers_summary(key, object);
+            return h_flex()
+                .id(("container-states", row))
+                .size_full()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .aria_label(summary.clone())
+                .children(containers.iter().enumerate().map(|(index, container)| {
+                    use beacon_columns::containers::ContainerHealth::*;
+                    let color = match container.health {
+                        Ready => cx.theme().tone(Tone::Healthy),
+                        Running => cx.theme().tone(Tone::Warning),
+                        Waiting => cx.theme().resource_link(),
+                        Failed => cx.theme().tone(Tone::Critical),
+                        Completed if container.init => cx.theme().tone(Tone::Healthy),
+                        Completed | Unknown => cx.theme().muted_foreground,
+                    };
+                    div()
+                        .id(("container-dot", index))
+                        .size(px(9.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(color)
+                        .when(!container.init, |dot| dot.bg(color))
+                }))
+                .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
+                .into_any_element();
+        }
+
+        let Some((definition, value)) = self.cell(row, data_column) else {
             return h_flex().into_any_element();
         };
 
@@ -1776,47 +2122,6 @@ impl TableDelegate for ResourceTable {
                     ))
                     .into_any_element();
             }
-        }
-
-        if matches!(definition.source, ColumnSource::Containers) {
-            let Some(object) = self.key_at(row).and_then(|key| self.object(key)) else {
-                return h_flex().into_any_element();
-            };
-            let containers = beacon_columns::containers::summarize(&object.data);
-            let summary = beacon_columns::containers::description(&object.data);
-            return h_flex()
-                .id(("container-states", row))
-                .size_full()
-                .items_center()
-                .gap_1()
-                .flex_wrap()
-                .aria_label(summary.clone())
-                .children(
-                    containers
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, container)| {
-                            use beacon_columns::containers::ContainerHealth::*;
-                            let color = match container.health {
-                                Ready => cx.theme().tone(Tone::Healthy),
-                                Running => cx.theme().tone(Tone::Warning),
-                                Waiting => cx.theme().resource_link(),
-                                Failed => cx.theme().tone(Tone::Critical),
-                                Completed if container.init => cx.theme().tone(Tone::Healthy),
-                                Completed | Unknown => cx.theme().muted_foreground,
-                            };
-                            div()
-                                .id(("container-dot", index))
-                                .size(px(9.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(color)
-                                .when(!container.init, |dot| dot.bg(color))
-                        }),
-                )
-                .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
-                .into_any_element();
         }
 
         if matches!(definition.source, ColumnSource::Taints) {
@@ -2220,7 +2525,111 @@ mod tests {
     fn numbers_in_a_cell_sort_as_numbers() {
         assert!(key("5") < key("10"));
         assert!(key("5 (8d ago)") < key("10 (2m ago)"));
-        assert!(key("0/2") < key("2/2"));
+        assert!(key("0/2") < key("1/2"));
+        assert!(key("1/2") < key("2/2"));
+        assert!(key("2/2") < key("2/3"));
+        assert!(key("2/3") < key("10/10"));
+    }
+
+    #[test]
+    fn memory_capacity_durations_and_ips_sort_by_value() {
+        assert!(key("0") < key("512"));
+        assert!(key("512") < key("800Ki"));
+        assert!(key("800Ki") < key("512Mi"));
+        assert!(key("512Mi") < key("1.4Gi"));
+        assert!(key("1.4Gi") < key("1.9Gi"));
+        assert!(key("1.9Gi") < key("10Gi"));
+        assert!(key("10Gi") < key("1Ti"));
+
+        assert!(key("0s") < key("45s"));
+        assert!(key("45s") < key("3m12s"));
+        assert!(key("3m12s") < key("5m"));
+        assert!(key("5m") < key("2h"));
+        assert!(key("2h") < key("2d"));
+        assert!(key("2d") < key("2y5d"));
+
+        assert!(key("10.0.2.1") < key("10.0.10.1"));
+        assert!(key("10.0.10.1") < key("10.244.1.8"));
+        assert!(key("10.244.1.8") < key("192.168.1.1"));
+        assert!(key("10.0.2.1, 10.0.2.2") < key("10.0.10.1"));
+    }
+
+    #[test]
+    fn pod_memory_sorts_by_raw_bytes_and_crd_dates_sort_by_timestamp() {
+        let mut table = ResourceTable::new(ColumnSet::for_kind("", "Pod", true));
+        table.apply(vec![Delta::Reset(vec![
+            named("default", "small"),
+            named("default", "medium"),
+            named("default", "large"),
+            named("default", "larger"),
+            named("default", "none"),
+        ])]);
+        let mut metrics = beacon_kube::Metrics::default();
+        for (name, cpu_millis, memory_bytes) in [
+            ("small", 50, 800 * 1024),
+            ("medium", 150, 512 * 1024 * 1024),
+            ("large", 500, 1_503_238_554),   // ~1.4Gi
+            ("larger", 1200, 2_040_109_466), // ~1.9Gi
+        ] {
+            metrics.insert(
+                Some("default"),
+                name,
+                beacon_kube::Usage {
+                    cpu_millis,
+                    memory_bytes,
+                },
+            );
+        }
+        table.set_metrics(metrics);
+        let memory = table
+            .columns
+            .columns
+            .iter()
+            .position(|column| column.header == "Memory")
+            .unwrap();
+        table.sort_by(memory, ColumnSort::Ascending);
+        assert_eq!(
+            table
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["small", "medium", "large", "larger", "none"]
+        );
+
+        let crd_columns = ColumnSet::resolve(
+            "example.com",
+            "Widget",
+            false,
+            Some(&serde_json::json!([
+                {"name": "Last Sync", "type": "date", "jsonPath": ".status.syncedAt"}
+            ])),
+        );
+        let widget = |name: &str, synced: &str| {
+            Arc::new(
+                serde_json::from_value::<DynamicObject>(serde_json::json!({
+                    "apiVersion": "example.com/v1",
+                    "kind": "Widget",
+                    "metadata": {"name": name},
+                    "status": {"syncedAt": synced}
+                }))
+                .unwrap(),
+            )
+        };
+        let mut crd_table = ResourceTable::new(crd_columns);
+        crd_table.apply(vec![Delta::Reset(vec![
+            widget("recent", "2026-10-06T11:59:15Z"),
+            widget("older", "2026-10-04T12:00:00Z"),
+        ])]);
+        crd_table.sort_by(1, ColumnSort::Ascending);
+        assert_eq!(
+            crd_table
+                .rows
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["older", "recent"]
+        );
     }
 
     #[test]

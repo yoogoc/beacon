@@ -30,13 +30,30 @@ pub struct PodSummary {
     pub restarts: String,
 }
 
+/// The time-independent parts of [`PodSummary`], cached per object version so
+/// `Ready`, `Status` and `Restarts` share one zero-copy pass over the pod JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PodSnapshot {
+    pub ready: String,
+    pub status: String,
+    pub restarts: i64,
+    pub last_restart: Option<Timestamp>,
+}
+
+impl PodSnapshot {
+    pub fn restarts_text(&self, now: Timestamp) -> String {
+        format_restarts(self.restarts, self.last_restart, now)
+    }
+}
+
 /// The phase the API server reported, before any of the corrections below.
 ///
 /// The caller uses this to pick a colour: the corrected `status` string has too
 /// many values to match on, but they all collapse onto a phase.
 pub fn phase(data: &serde_json::Value) -> Option<String> {
-    let pod: PodView = view(data);
-    pod.status.phase
+    data.pointer("/status/phase")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
 }
 
 /// Computes all three columns for one pod.
@@ -44,6 +61,17 @@ pub fn phase(data: &serde_json::Value) -> Option<String> {
 /// `data` is the object minus `apiVersion`, `kind` and `metadata` -- that is,
 /// `{"spec": ..., "status": ...}`.
 pub fn summarize(metadata: &ObjectMeta, data: &serde_json::Value, now: Timestamp) -> PodSummary {
+    let snap = snapshot(metadata, data);
+    let restarts = snap.restarts_text(now);
+    PodSummary {
+        ready: snap.ready,
+        status: snap.status,
+        restarts,
+    }
+}
+
+/// Computes the time-independent pod summary once per object version.
+pub fn snapshot(metadata: &ObjectMeta, data: &serde_json::Value) -> PodSnapshot {
     let pod: PodView = view(data);
     let status = &pod.status;
 
@@ -181,10 +209,11 @@ pub fn summarize(metadata: &ObjectMeta, data: &serde_json::Value, now: Timestamp
         };
     }
 
-    PodSummary {
+    PodSnapshot {
         ready: format!("{ready_containers}/{total_containers}"),
         status: reason,
-        restarts: format_restarts(restarts, last_restart, now),
+        restarts,
+        last_restart,
     }
 }
 
@@ -222,7 +251,8 @@ fn view(data: &serde_json::Value) -> PodView {
     // A pod whose shape we cannot read is a pod with no containers and no
     // phase, which renders as `0/0` with an empty status -- visibly wrong,
     // rather than a row that silently disappears.
-    serde_json::from_value(data.clone()).unwrap_or_default()
+    // Deserialize directly from `&Value` without cloning the JSON tree.
+    PodView::deserialize(data).unwrap_or_default()
 }
 
 /// `apiv1.PodReasonSchedulingGated`.

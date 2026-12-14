@@ -79,6 +79,16 @@ impl Metrics {
         self.usage.get(&key).copied()
     }
 
+    pub fn insert(&mut self, namespace: Option<&str>, name: &str, usage: Usage) {
+        let key = match namespace {
+            Some(namespace) => format!("{namespace}/{name}"),
+            None => name.to_string(),
+        };
+        self.cpu.insert(key.clone());
+        self.memory.insert(key.clone());
+        self.usage.insert(key, usage);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.usage.is_empty()
     }
