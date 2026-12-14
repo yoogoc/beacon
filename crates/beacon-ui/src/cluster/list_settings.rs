@@ -133,6 +133,25 @@ impl ClusterView {
         self.save_resource_preferences(preferences, cx);
     }
 
+    pub(super) fn persist_layout_debounced(
+        &mut self,
+        layout: ColumnLayout,
+        cx: &mut Context<Self>,
+    ) {
+        let mut preferences = self.resource_preferences(cx);
+        if preferences.columns == layout {
+            return;
+        }
+        preferences.columns = layout;
+        let Some(kind) = &self.kind else {
+            return;
+        };
+        let key = crate::table_preferences::key(self.session.id(), kind);
+        self.list_settings.error =
+            crate::settings::save_resource_debounced(key, preferences, cx).err();
+        cx.notify();
+    }
+
     fn toggle_list_column(&mut self, id: &str, cx: &mut Context<Self>) {
         let layout = self.table.update(cx, |table, cx| {
             table.delegate_mut().toggle_column(id);

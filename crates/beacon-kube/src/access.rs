@@ -19,7 +19,11 @@
 //!   a 403 the user can read beats a button they cannot press for a reason
 //!   nobody can explain.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use k8s_openapi::api::authorization::v1::{
     ResourceRule, SelfSubjectRulesReview, SelfSubjectRulesReviewSpec,
@@ -27,6 +31,9 @@ use k8s_openapi::api::authorization::v1::{
 use kube::{Api, api::PostParams};
 
 use crate::Result;
+
+/// How long a successful `SelfSubjectRulesReview` stays cached before re-checking.
+const CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// The verbs Beacon asks about.
 pub mod verbs {
@@ -54,6 +61,33 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// Permissive fallback used when permissions cannot be enumerated (e.g.
+    /// webhook authorizers, transient network errors, or cross-namespace tables
+    /// where per-namespace `RoleBinding`s are checked on the opened object).
+    pub fn incomplete() -> Self {
+        Self {
+            rules: Vec::new(),
+            incomplete: true,
+        }
+    }
+
+    /// Combines rules across multiple namespaces so a multi-namespace table
+    /// stays usable if at least one selected namespace grants an action.
+    pub fn union<'a>(sets: impl IntoIterator<Item = &'a Rules>) -> Self {
+        let mut combined = Vec::new();
+        let mut incomplete = false;
+        for set in sets {
+            if set.incomplete {
+                incomplete = true;
+            }
+            combined.extend(set.rules.iter().cloned());
+        }
+        Self {
+            rules: combined,
+            incomplete,
+        }
+    }
+
     /// Whether a verb is permitted on a resource.
     ///
     /// `resource` is the plural name, optionally with a subresource:
@@ -117,20 +151,32 @@ fn resources_match(patterns: &[String], wanted: &str) -> bool {
         })
 }
 
-/// The rules for each namespace somebody has looked at, asked once.
+/// The rules for each namespace somebody has looked at, cached with a TTL.
 #[derive(Default)]
 pub struct Access {
     /// Keyed by namespace; `None` is the cluster scope.
-    known: HashMap<Option<String>, Arc<Rules>>,
+    known: HashMap<Option<String>, (Instant, Arc<Rules>)>,
 }
 
 impl Access {
     pub fn get(&self, namespace: Option<&str>) -> Option<&Arc<Rules>> {
-        self.known.get(&namespace.map(str::to_string))
+        self.known
+            .get(&namespace.map(str::to_string))
+            .filter(|(fetched, _)| fetched.elapsed() < CACHE_TTL)
+            .map(|(_, rules)| rules)
     }
 
     pub fn insert(&mut self, namespace: Option<String>, rules: Arc<Rules>) {
-        self.known.insert(namespace, rules);
+        self.known.insert(namespace, (Instant::now(), rules));
+    }
+
+    pub fn invalidate(&mut self, namespace: Option<&str>) {
+        match namespace {
+            Some(ns) => {
+                self.known.remove(&Some(ns.to_string()));
+            }
+            None => self.known.clear(),
+        }
     }
 }
 
@@ -148,15 +194,12 @@ pub async fn fetch_rules(client: &kube::Client, namespace: Option<&str>) -> Rule
                 %error,
                 "could not read permissions; assuming they are allowed"
             );
-            Rules {
-                rules: Vec::new(),
-                incomplete: true,
-            }
+            Rules::incomplete()
         }
     }
 }
 
-async fn review(client: &kube::Client, namespace: Option<&str>) -> Result<Rules> {
+pub(crate) async fn review(client: &kube::Client, namespace: Option<&str>) -> Result<Rules> {
     let api: Api<SelfSubjectRulesReview> = Api::all(client.clone());
 
     let review = SelfSubjectRulesReview {
@@ -327,5 +370,21 @@ mod tests {
                 .allows("get", "", "pods")
         );
         assert!(access.get(Some("default")).is_none(), "not asked yet");
+        access.invalidate(Some("kube-system"));
+        assert!(access.get(Some("kube-system")).is_none());
+    }
+
+    #[test]
+    fn union_combines_rules_across_namespaces() {
+        let a = rules(vec![rule(&["delete"], &[""], &["pods"])]);
+        let b = rules(vec![rule(&["patch"], &["apps"], &["deployments"])]);
+        let merged = Rules::union([&a, &b]);
+        assert!(!merged.is_incomplete());
+        assert!(merged.allows("delete", "", "pods"));
+        assert!(merged.allows("patch", "apps", "deployments"));
+        assert!(!merged.allows("delete", "apps", "deployments"));
+
+        let with_incomplete = Rules::union([&a, &Rules::incomplete()]);
+        assert!(with_incomplete.is_incomplete());
     }
 }

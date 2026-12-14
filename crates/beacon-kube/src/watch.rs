@@ -440,6 +440,22 @@ impl Registry {
             if !subscribers.is_empty() {
                 return;
             }
+            // A failing watch with no cached objects (e.g. 403 Forbidden) has
+            // nothing worth keeping warm; drop it immediately so session health
+            // recovers instead of lingering Degraded for 30s.
+            let failing_empty = lock(&handle.store).is_empty()
+                && handle
+                    .progress
+                    .last_error
+                    .lock()
+                    .expect("watch lock")
+                    .is_some();
+            if failing_empty {
+                drop(subscribers);
+                tracing::debug!(watch = %key.describe(), "stopping failed idle watch immediately");
+                watches.remove(key);
+                return;
+            }
             handle.generation
         };
 

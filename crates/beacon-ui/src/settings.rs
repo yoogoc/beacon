@@ -233,6 +233,7 @@ pub(crate) struct State {
     pub directory: PathBuf,
     pub load_error: Option<String>,
     base: Theme,
+    _debounced_save: Option<Task<()>>,
 }
 impl EventEmitter<Changed> for State {}
 struct Store(Entity<State>);
@@ -258,6 +259,7 @@ pub(crate) fn init(cx: &mut App) {
         directory,
         load_error,
         base,
+        _debounced_save: None,
     });
     cx.set_global(Store(state));
     crate::i18n::init(store(cx).read(cx).preferences.language, cx);
@@ -373,7 +375,45 @@ pub(crate) fn save_resource(
         &serde_json::to_vec_pretty(&preferences).map_err(|error| error.to_string())?,
     )?;
     store.update(cx, |state, cx| {
+        state._debounced_save = None;
         state.preferences = preferences;
+        cx.notify();
+    });
+    Ok(())
+}
+
+/// Debounced background write for high-frequency layout updates (such as
+/// column-width dragging) so `fsync` never stalls the GPUI foreground thread.
+pub(crate) fn save_resource_debounced(
+    key: String,
+    resource: crate::table_preferences::ResourcePreferences,
+    cx: &mut App,
+) -> Result<(), String> {
+    resource.validate()?;
+    let store = store(cx);
+    store.update(cx, |state, cx| {
+        state.preferences.resources.insert(key, resource);
+        let directory = state.directory.clone();
+        let preferences = state.preferences.clone();
+        state._debounced_save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = std::fs::create_dir_all(&directory)
+                        .map_err(|error| error.to_string())
+                        .and_then(|()| {
+                            let data = serde_json::to_vec_pretty(&preferences)
+                                .map_err(|error| error.to_string())?;
+                            atomic_write(&directory.join("settings.json"), &data)
+                        })
+                    {
+                        tracing::warn!(%error, "could not persist debounced column layout");
+                    }
+                })
+                .await;
+        }));
         cx.notify();
     });
     Ok(())

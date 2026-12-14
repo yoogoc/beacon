@@ -48,6 +48,7 @@ use crate::theme::{BeaconTheme as _, Tone};
 mod forwards;
 mod list_settings;
 mod picker_search;
+pub(crate) use picker_search::is_valid_namespace_name;
 mod resource_export;
 mod toolbar;
 
@@ -130,6 +131,11 @@ pub struct ClusterView {
     namespace_menu_open: bool,
     /// Freeze the top group while the menu is open so checkboxes stay under the pointer.
     namespace_menu_pinned: BTreeSet<String>,
+    /// Whether the namespace watch returned 403 Forbidden (multi-tenant RBAC).
+    /// When true, the picker lets the user type and jump to any namespace name.
+    namespace_list_denied: bool,
+    /// Namespaces remembered locally when `list namespaces` is forbidden.
+    manual_namespaces: BTreeSet<String>,
     /// The names the picker offers, sorted. Recomputed from the store only
     /// when it actually changed, so a label edit on some namespace does not
     /// rebuild the menu under the user's cursor.
@@ -154,6 +160,10 @@ pub struct ClusterView {
     /// The panel for the selected object. `None` means nothing is selected, or
     /// the user closed it.
     detail: Option<Entity<DetailView>>,
+    /// Exact namespace rules fetched for the opened detail object when the
+    /// table itself spans multiple or all namespaces.
+    detail_rules: Option<(Option<String>, Arc<Rules>)>,
+    _detail_rules: Option<Task<()>>,
     /// An owner jump waits for the target kind's initial list before selecting.
     pending_reveal: Option<ObjectRef>,
     /// Kept across selections so that closing and reopening the panel does not
@@ -365,6 +375,8 @@ impl ClusterView {
             namespaces: ResourceStore::new(),
             namespace_menu_open: false,
             namespace_menu_pinned: BTreeSet::new(),
+            namespace_list_denied: false,
+            manual_namespaces: BTreeSet::new(),
             namespace_names: Vec::new(),
             filter_menu_open: None,
             picker_search,
@@ -379,6 +391,8 @@ impl ClusterView {
             toolbar_layout: Default::default(),
             toolbar_open: false,
             detail: None,
+            detail_rules: None,
+            _detail_rules: None,
             pending_reveal: None,
             split,
             pod_tools: None,
@@ -1413,18 +1427,50 @@ impl ClusterView {
         }));
     }
 
-    /// Asks what this user may do in the namespace now on screen.
+    /// Asks what this user may do in the active scope.
     ///
-    /// One namespace only. With several on screen the answer would have to be
-    /// per object rather than per view, and until it is, this asks
-    /// cluster-wide and the preflight degrades to "assume allowed" -- the same
-    /// thing it has always done for "All namespaces".
+    /// For single-namespace and cluster-scoped views, queries that exact scope.
+    /// For namespaced resources across multiple selected namespaces, unions the
+    /// rules across those namespaces; across "All namespaces", keeps table-level
+    /// actions permissive so tenants with namespace `RoleBinding`s are not
+    /// locked out, while [`open_detail`] checks the opened object's exact
+    /// namespace.
     fn load_rules(&mut self, window: &Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
-        let namespace = self.only_namespace();
+        let namespaced_kind = self.kind.as_ref().is_none_or(|kind| kind.namespaced);
+        let single_namespace = self.only_namespace();
+        let multi_namespaces: Vec<String> = if namespaced_kind && self.scoped_to.len() > 1 {
+            self.scoped_to.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let all_namespaces_for_namespaced = namespaced_kind && self.scoped_to.is_empty();
         self.rules = None;
 
-        let asking = Bridge::global(cx).run(async move { session.rules(namespace).await });
+        if all_namespaces_for_namespaced {
+            self.rules = Some(Arc::new(Rules::incomplete()));
+            self._rules = None;
+            self.refresh_detail(cx);
+            cx.notify();
+            return;
+        }
+
+        let asking = Bridge::global(cx).run(async move {
+            if !multi_namespaces.is_empty() {
+                use futures::stream::{self, StreamExt as _};
+                let sets: Vec<Arc<Rules>> = stream::iter(multi_namespaces)
+                    .map(|ns| {
+                        let session = session.clone();
+                        async move { session.rules(Some(ns)).await }
+                    })
+                    .buffer_unordered(4)
+                    .collect()
+                    .await;
+                Arc::new(Rules::union(sets.iter().map(Arc::as_ref)))
+            } else {
+                session.rules(single_namespace).await
+            }
+        });
 
         self._rules = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(rules) = asking.await else { return };
@@ -1476,7 +1522,13 @@ impl ClusterView {
         cx: &mut Context<Self>,
     ) {
         let scope = match namespace {
-            Some(namespace) => BTreeSet::from([namespace]),
+            Some(namespace) => {
+                if self.namespace_list_denied {
+                    self.manual_namespaces.insert(namespace.clone());
+                    self.refresh_namespace_names();
+                }
+                BTreeSet::from([namespace])
+            }
             None => BTreeSet::new(),
         };
         self.rescope(scope, window, cx);
@@ -1731,15 +1783,18 @@ impl ClusterView {
         }
 
         let session = self.session.clone();
-        let rules = self.rules.clone();
+        let object_namespace = object.metadata.namespace.clone();
+        let initial_rules = self.detail_rules_for(object_namespace.as_deref());
         let table = self.table.clone();
         let detail = cx.new(|cx| {
-            let mut view = DetailView::new(session, kind, object, rules, window, cx);
+            let mut view = DetailView::new(session, kind, object, initial_rules, window, cx);
             view.attach_resource_table(table);
             view
         });
         cx.subscribe(&detail, |view, _, _: &DetailClosed, cx| {
             view.detail = None;
+            view.detail_rules = None;
+            view._detail_rules = None;
             cx.notify();
         })
         .detach();
@@ -1750,7 +1805,32 @@ impl ClusterView {
         .detach();
 
         self.detail = Some(detail);
+        if self.only_namespace().is_none() && object_namespace.is_some() {
+            let session = self.session.clone();
+            let ns = object_namespace.clone();
+            let asking = Bridge::global(cx).run(async move { session.rules(ns).await });
+            self._detail_rules = Some(cx.spawn_in(window, async move |this, cx| {
+                let Ok(rules) = asking.await else { return };
+                let _ = this.update(cx, |view, cx| {
+                    view.detail_rules = Some((object_namespace, rules));
+                    view.refresh_detail(cx);
+                    cx.notify();
+                });
+            }));
+        } else {
+            self.detail_rules = None;
+            self._detail_rules = None;
+        }
         cx.notify();
+    }
+
+    fn detail_rules_for(&self, namespace: Option<&str>) -> Option<Arc<Rules>> {
+        if let Some((cached_ns, rules)) = &self.detail_rules
+            && cached_ns.as_deref() == namespace
+        {
+            return Some(rules.clone());
+        }
+        self.rules.clone()
     }
 
     /// Hands the detail panel the object the table now holds, so that Overview
@@ -1759,7 +1839,7 @@ impl ClusterView {
         if let Some(detail) = self.detail.clone() {
             let key = detail.read(cx).target().clone();
             if let Some(object) = self.table.read(cx).delegate().object(&key).cloned() {
-                let rules = self.rules.clone();
+                let rules = self.detail_rules_for(object.metadata.namespace.as_deref());
                 detail.update(cx, |detail, cx| detail.refresh(object, rules, cx));
             }
         }
@@ -2011,6 +2091,20 @@ impl ClusterView {
             cx,
             subscription,
             |view, batch, _window, cx| {
+                let forbidden = batch.iter().any(|delta| {
+                    matches!(delta, beacon_kube::Delta::Error(msg) if msg.contains("(HTTP 403)"))
+                });
+                if forbidden {
+                    view.namespace_list_denied = true;
+                    view.manual_namespaces
+                        .extend(view.scoped_to.iter().cloned());
+                    // Stop the forbidden cluster-wide watch so multi-tenant
+                    // sessions do not stay Degraded or retry 403 forever.
+                    view._namespaces = Task::ready(());
+                    view.refresh_namespace_names();
+                    cx.notify();
+                    return;
+                }
                 if view.namespaces.apply_batch(batch) && view.refresh_namespace_names() {
                     cx.notify();
                 }
@@ -2136,7 +2230,7 @@ impl ClusterView {
                         table.delegate_mut().update_widths(widths);
                         table.delegate().layout_snapshot()
                     });
-                    view.persist_layout(layout, cx);
+                    view.persist_layout_debounced(layout, cx);
                 }
             },
         );
@@ -2217,12 +2311,13 @@ impl ClusterView {
     /// a label edit, a status tick -- does not repaint a menu the user has
     /// open.
     fn refresh_namespace_names(&mut self) -> bool {
-        let mut names: Vec<SharedString> = self
+        let mut names: BTreeSet<String> = self
             .namespaces
             .iter()
-            .map(|(key, _)| SharedString::from(key.name.clone()))
+            .map(|(key, _)| key.name.clone())
             .collect();
-        names.sort();
+        names.extend(self.manual_namespaces.iter().cloned());
+        let names: Vec<SharedString> = names.into_iter().map(SharedString::from).collect();
 
         if names == self.namespace_names {
             return false;
@@ -2610,6 +2705,7 @@ impl ClusterView {
 
         let toggling = view.clone();
         let opening = view.clone();
+        let manual_allowed = self.namespace_list_denied;
 
         Popover::new("namespace-picker")
             .p_1p5()
@@ -2745,6 +2841,32 @@ impl ClusterView {
                         });
                     });
 
+                let typed = query.trim().to_string();
+                let manual_choice = (manual_allowed
+                    && picker_search::is_valid_namespace_name(&typed)
+                    && !names.iter().any(|name| name.as_ref() == typed))
+                .then(|| {
+                    let manual_view = toggling.clone();
+                    let chosen = typed.clone();
+                    toolbar::picker_choice(
+                        "ns-manual-use",
+                        crate::i18n::message("messages.use_namespace_name", &[("name", typed)])
+                            .to_string(),
+                        false,
+                        cx,
+                    )
+                    .on_click(move |_, window, cx| {
+                        let chosen = chosen.clone();
+                        let _ = manual_view.update(cx, |view, cx| {
+                            view.manual_namespaces.insert(chosen.clone());
+                            view.refresh_namespace_names();
+                            view.set_namespace(Some(chosen), window, cx);
+                            view.namespace_menu_open = false;
+                            cx.notify();
+                        });
+                    })
+                });
+
                 v_flex()
                     .w(px(244.))
                     // Bounded *and* allowed to shrink. A flex child's automatic
@@ -2758,6 +2880,7 @@ impl ClusterView {
                     .text_color(cx.theme().foreground)
                     .child(toolbar::picker_search("namespace-search", &input, cx))
                     .child(all)
+                    .children(manual_choice)
                     .child(
                         div()
                             .id("namespace-list")
@@ -2766,15 +2889,20 @@ impl ClusterView {
                             .overflow_y_scrollbar()
                             .child(v_flex().gap_0p5().children(rows)),
                     )
-                    .when(names.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .py_2()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(crate::i18n::text("No matching namespaces")),
-                        )
-                    })
+                    .when(
+                        names.is_empty()
+                            && !(manual_allowed
+                                && picker_search::is_valid_namespace_name(query.trim())),
+                        |this| {
+                            this.child(
+                                div()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .child(crate::i18n::text("No matching namespaces")),
+                            )
+                        },
+                    )
             })
     }
 

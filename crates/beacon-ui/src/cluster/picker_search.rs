@@ -1,6 +1,16 @@
 //! Enter in a menu's search field confirms the first matching data choice.
 use super::*;
 
+pub(crate) fn is_valid_namespace_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
 impl ClusterView {
     pub(super) fn confirm_picker_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.picker_search.read(cx).value();
@@ -20,6 +30,16 @@ impl ClusterView {
                 self.set_namespace(Some(name.to_string()), window, cx);
                 self.namespace_menu_open = false;
                 self.row_search.read(cx).focus_handle(cx).focus(window, cx);
+            } else if self.namespace_list_denied {
+                let candidate = query.trim();
+                if is_valid_namespace_name(candidate) {
+                    let chosen = candidate.to_owned();
+                    self.manual_namespaces.insert(chosen.clone());
+                    self.refresh_namespace_names();
+                    self.set_namespace(Some(chosen), window, cx);
+                    self.namespace_menu_open = false;
+                    self.row_search.read(cx).focus_handle(cx).focus(window, cx);
+                }
             }
         } else if let Some(field) = self.filter_menu_open {
             let first = self

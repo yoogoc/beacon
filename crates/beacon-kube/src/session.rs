@@ -27,7 +27,7 @@ use tokio::sync::watch as watch_channel;
 
 use crate::{
     ClusterId, Error, Result,
-    access::{Access, Rules, fetch_rules},
+    access::{Access, Rules, review as review_rules},
     discovery::{Discovery, Kind, PrinterColumns, fetch_printer_columns},
     exec,
     forward::{Forward, ForwardId, Forwards},
@@ -289,11 +289,11 @@ impl ClusterSession {
         })
     }
 
-    /// What this user may do in a namespace, asked once and remembered.
+    /// What this user may do in a namespace, cached with a TTL.
     ///
     /// `None` is the cluster scope. Never fails: a cluster that will not answer
-    /// yields a permissive answer rather than a disabled interface. See
-    /// [`crate::access`].
+    /// yields a permissive answer rather than a disabled interface, without
+    /// permanently caching transient network errors. See [`crate::access`].
     pub async fn rules(self: Arc<Self>, namespace: Option<String>) -> Arc<Rules> {
         if let Some(known) = self
             .access
@@ -304,12 +304,32 @@ impl ClusterSession {
             return known.clone();
         }
 
-        let rules = Arc::new(fetch_rules(&self.client, namespace.as_deref()).await);
+        match review_rules(&self.client, namespace.as_deref()).await {
+            Ok(rules) => {
+                let rules = Arc::new(rules);
+                self.access
+                    .lock()
+                    .expect("access cache")
+                    .insert(namespace, rules.clone());
+                rules
+            }
+            Err(error) => {
+                tracing::debug!(
+                    namespace = ?namespace,
+                    %error,
+                    "could not read permissions; returning permissive fallback without caching"
+                );
+                Arc::new(Rules::incomplete())
+            }
+        }
+    }
+
+    /// Drops cached RBAC rules for one namespace (or all scopes when `None`).
+    pub fn invalidate_rules(&self, namespace: Option<&str>) {
         self.access
             .lock()
             .expect("access cache")
-            .insert(namespace, rules.clone());
-        rules
+            .invalidate(namespace);
     }
 
     /// Creates one manifest, checking permissions in its actual namespace.

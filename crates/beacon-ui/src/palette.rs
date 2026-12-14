@@ -79,10 +79,10 @@ impl Section {
                 Some(kind) => format!("Search {kind}s…   @ kind   # namespace   > command"),
                 None => "@ kind   # namespace   ctx cluster   > command".to_string(),
             },
-            Self::Kinds => "Jump to a resource kind".to_string(),
-            Self::Namespaces => "Scope to a namespace".to_string(),
-            Self::Clusters => "Go to a cluster".to_string(),
-            Self::Commands => "Run a command".to_string(),
+            Self::Kinds => crate::i18n::text("Jump to a resource kind").to_string(),
+            Self::Namespaces => crate::i18n::text("Scope to a namespace").to_string(),
+            Self::Clusters => crate::i18n::text("Go to a cluster").to_string(),
+            Self::Commands => crate::i18n::text("Run a command").to_string(),
         }
     }
 
@@ -267,14 +267,22 @@ impl Palette {
                 .map(|kind| (kind.display_name(), Choice::Kind(kind.clone())))
                 .collect(),
             Section::Namespaces => {
-                std::iter::once(("All namespaces".to_string(), Choice::Namespace(None)))
-                    .chain(self.sources.namespaces.iter().map(|namespace| {
-                        (
-                            namespace.clone(),
-                            Choice::Namespace(Some(namespace.clone())),
-                        )
-                    }))
-                    .collect()
+                let typed = needle.trim();
+                let mut list: Vec<(String, Choice)> =
+                    std::iter::once(("All namespaces".to_string(), Choice::Namespace(None)))
+                        .chain(self.sources.namespaces.iter().map(|namespace| {
+                            (
+                                namespace.clone(),
+                                Choice::Namespace(Some(namespace.clone())),
+                            )
+                        }))
+                        .collect();
+                if crate::cluster::is_valid_namespace_name(typed)
+                    && !self.sources.namespaces.iter().any(|ns| ns == typed)
+                {
+                    list.push((typed.to_owned(), Choice::Namespace(Some(typed.to_owned()))));
+                }
+                list
             }
             Section::Clusters => self
                 .sources
@@ -350,7 +358,7 @@ impl Palette {
         match choice {
             Choice::Object(object) => SharedString::from(object.to_string()),
             Choice::Kind(kind) => SharedString::from(kind.display_name()),
-            Choice::Namespace(None) => SharedString::from("All namespaces"),
+            Choice::Namespace(None) => crate::i18n::text("All namespaces"),
             Choice::Namespace(Some(namespace)) => SharedString::from(namespace.clone()),
             Choice::Cluster(cluster) => SharedString::from(
                 self.sources
@@ -442,7 +450,7 @@ impl Render for Palette {
             })
             .collect();
 
-        let heading = self.section.heading();
+        let heading = crate::i18n::text(self.section.heading());
         let placeholder = self
             .section
             .placeholder(self.sources.current_kind.as_deref());
