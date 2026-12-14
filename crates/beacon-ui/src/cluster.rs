@@ -128,6 +128,8 @@ pub struct ClusterView {
     /// Whether the namespace menu is open. Controlled rather than left to the
     /// popover, because picking one namespace has to close it.
     namespace_menu_open: bool,
+    /// Freeze the top group while the menu is open so checkboxes stay under the pointer.
+    namespace_menu_pinned: BTreeSet<String>,
     /// The names the picker offers, sorted. Recomputed from the store only
     /// when it actually changed, so a label edit on some namespace does not
     /// rebuild the menu under the user's cursor.
@@ -360,6 +362,7 @@ impl ClusterView {
             }),
             namespaces: ResourceStore::new(),
             namespace_menu_open: false,
+            namespace_menu_pinned: BTreeSet::new(),
             namespace_names: Vec::new(),
             filter_menu_open: None,
             picker_search,
@@ -2535,9 +2538,17 @@ impl ClusterView {
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let selected = self.scoped_to.clone();
-        let names = self.namespace_names.clone();
+        let mut names = self.namespace_names.clone();
         let input = self.picker_search.clone();
-        let search = OptionSearch::new(input.read(cx).value().as_ref());
+        let query = input.read(cx).value();
+        let search = OptionSearch::new(&query);
+        // Keep search results alphabetical, matching the first result picked by Enter.
+        if self.namespace_menu_open
+            && query.trim().is_empty()
+            && !self.namespace_menu_pinned.is_empty()
+        {
+            names.sort_by_key(|name| !self.namespace_menu_pinned.contains(name.as_ref()));
+        }
 
         let toggling = view.clone();
         let opening = view.clone();
@@ -2551,6 +2562,7 @@ impl ClusterView {
                 let _ = opening.update(cx, |view, cx| {
                     view.namespace_menu_open = open;
                     if open {
+                        view.namespace_menu_pinned.clone_from(&view.scoped_to);
                         view.filter_menu_open = None;
                         view.label_menu_open = false;
                         view.list_settings.close();

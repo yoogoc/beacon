@@ -88,6 +88,39 @@ fn enter(cx: &mut TestAppContext, window: AnyWindowHandle, input: &'static str, 
 }
 
 #[::core::prelude::v1::test]
+fn selected_namespaces_move_to_the_top_only_when_the_picker_reopens() {
+    let directory = tempfile::tempdir().unwrap();
+    let cx = &mut support::context();
+    let (_fixture, window, _view) = open(cx, directory.path());
+    let positions = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, _| {
+            [
+                "ns-all",
+                "ns-only-default",
+                "ns-only-dashboard-demo-sandbox",
+                "ns-only-dashboard-demo-staging",
+            ]
+            .map(|id| window.find(id).bounds().origin.y)
+        })
+        .unwrap()
+    };
+
+    click(cx, window, "namespace-picker-trigger");
+    let before = positions(cx);
+    assert!(before.is_sorted());
+    click(cx, window, "ns-tick-dashboard-demo-staging");
+    assert_eq!(positions(cx), before);
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    draw(cx, window);
+    click(cx, window, "namespace-picker-trigger");
+    let [all, default, sandbox, staging] = positions(cx);
+    assert!(all < staging && staging < default && default < sandbox);
+    click(cx, window, "ns-tick-dashboard-demo-staging");
+    assert_eq!(positions(cx), [all, default, sandbox, staging]);
+}
+
+#[::core::prelude::v1::test]
 fn namespace_enter_picks_the_first_match_not_all_and_no_results_keep_the_scope() {
     let directory = tempfile::tempdir().unwrap();
     let cx = &mut support::context();
