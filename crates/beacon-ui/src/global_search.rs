@@ -90,6 +90,7 @@ pub(crate) struct GlobalSearch {
     page: Page,
     entries: Arc<Vec<Entry>>,
     visible: Vec<usize>,
+    selected: usize,
     list: ListState,
     loading: bool,
     errors: Vec<String>,
@@ -126,6 +127,7 @@ impl GlobalSearch {
             page: Page::Search,
             entries: Arc::new(vec![]),
             visible: vec![],
+            selected: 0,
             list: ListState::new(0, ListAlignment::Top, px(56.)),
             loading: false,
             errors: vec![],
@@ -290,12 +292,35 @@ impl GlobalSearch {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.visible = visible;
+                view.selected = view.selected.min(view.visible.len().saturating_sub(1));
                 view.list.reset(view.visible.len());
                 cx.notify();
             });
         }));
         cx.notify();
     }
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.visible.is_empty() {
+            return;
+        }
+        let len = self.visible.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+        self.list.scroll_to_reveal_item(self.selected);
+        cx.notify();
+    }
+
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(&index) = self.visible.get(self.selected) else {
+            return;
+        };
+        let entry = &self.entries[index];
+        cx.emit(OpenRequested::Resource {
+            cluster: entry.cluster.clone(),
+            kind: entry.kind.clone(),
+            target: entry.object.clone(),
+        });
+    }
+
     fn render_row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
         let entry = &self.entries[self.visible[row]];
         let favorite = entry.favorite();
@@ -319,6 +344,7 @@ impl GlobalSearch {
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
+            .when(row == self.selected, |el| el.bg(cx.theme().muted))
             .child(
                 Button::new(("global-open", row))
                     .ghost()
@@ -459,6 +485,27 @@ impl Render for GlobalSearch {
         };
         v_flex().size_full().min_size_0().bg(cx.theme().background).text_color(cx.theme().foreground)
             .on_action(|_:&crate::app::CloseTab,window,_|window.remove_window())
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "down" => {
+                        view.move_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        view.move_selection(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        view.open_selected(cx);
+                        cx.stop_propagation();
+                    }
+                    "escape" if view.search.read(cx).value().is_empty() => {
+                        window.remove_window();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .child(TitleBar::new().child(crate::i18n::text("Search & favorites")))
             .child(v_flex().px_4().py_3().gap_2()
                 .child(h_flex().gap_2().child(Button::new("search-page").small().ghost().label(crate::i18n::text("All resources")).selected(self.page==Page::Search).on_click(cx.listener(|view,_,_,cx|{view.page=Page::Search;view.filter(cx);})))

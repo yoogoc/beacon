@@ -51,6 +51,10 @@ struct Placement {
     /// Keep the ordinary window's size even while maximized or fullscreen.
     width: f32,
     height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    y: Option<f32>,
     /// AppKit distinguishes Zoom, Fill, and their restore frames. A size and
     /// a boolean cannot represent all of those states reliably.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +67,8 @@ impl Default for Placement {
             mode: Mode::Windowed,
             width: 1280.,
             height: 800.,
+            x: None,
+            y: None,
             native_state: None,
         }
     }
@@ -101,6 +107,8 @@ impl Placement {
         if let Some(bounds) = restore {
             self.width = bounds.size.width.as_f32();
             self.height = bounds.size.height.as_f32();
+            self.x = Some(bounds.origin.x.as_f32());
+            self.y = Some(bounds.origin.y.as_f32());
         }
         self.mode = next;
     }
@@ -141,12 +149,42 @@ impl Placement {
                 restored_size
             }
         };
-        let bounds = Bounds::centered(None, restored_size, cx);
+        let bounds = self
+            .restored_bounds(restored_size, cx)
+            .unwrap_or_else(|| Bounds::centered(None, restored_size, cx));
         match self.mode {
             Mode::Windowed => WindowBounds::Windowed(bounds),
             Mode::Maximized => WindowBounds::Maximized(bounds),
             Mode::Fullscreen => WindowBounds::Fullscreen(bounds),
         }
+    }
+
+    fn restored_bounds(&self, restored_size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+        let (Some(x), Some(y)) = (self.x, self.y) else {
+            return None;
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let candidate = Bounds::new(point(px(x), px(y)), restored_size);
+        let display = cx
+            .displays()
+            .into_iter()
+            .find(|display| display.visible_bounds().intersects(&candidate))?;
+        let visible = display.visible_bounds();
+        let clamped_size = size(
+            restored_size.width.min(visible.size.width),
+            restored_size.height.min(visible.size.height),
+        );
+        let max_x = (visible.right() - clamped_size.width).max(visible.left());
+        let max_y = (visible.bottom() - clamped_size.height).max(visible.top());
+        Some(Bounds::new(
+            point(
+                candidate.origin.x.max(visible.left()).min(max_x),
+                candidate.origin.y.max(visible.top()).min(max_y),
+            ),
+            clamped_size,
+        ))
     }
 
     #[cfg(target_os = "macos")]
@@ -212,12 +250,29 @@ pub(crate) fn track<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Vec
         .join("window-state.json");
     let placement = Rc::new(RefCell::new(load_cached(&path, true)));
     let observed = placement.clone();
-    let bounds = cx.observe_window_bounds(window, move |_, window, _| {
+    let debounced_path = path.clone();
+    let pending_save: Rc<RefCell<Option<Task<()>>>> = Rc::new(RefCell::new(None));
+    let bounds = cx.observe_window_bounds(window, move |_, window, cx| {
         observed.borrow_mut().record(
             window.window_bounds(),
             window.is_maximized(),
             window.is_fullscreen(),
         );
+        let snapshot = observed.borrow().clone();
+        let save_path = debounced_path.clone();
+        let slot = pending_save.clone();
+        *slot.borrow_mut() = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = snapshot.save(&save_path) {
+                        tracing::warn!(%error, "could not save main window state");
+                    }
+                })
+                .await;
+        }));
     });
     let handle = window.window_handle();
     let quit = cx.on_app_quit(move |_, cx| {
@@ -238,11 +293,10 @@ pub(crate) fn track<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Vec
         });
         let placement = placement.borrow().clone();
         let path = path.clone();
-        cx.background_executor().spawn(async move {
-            if let Err(error) = placement.save(&path) {
-                tracing::warn!(%error, "could not save main window state");
-            }
-        })
+        if let Err(error) = placement.save(&path) {
+            tracing::warn!(%error, "could not save main window state");
+        }
+        Task::ready(())
     });
     vec![bounds, quit]
 }
@@ -305,6 +359,7 @@ mod tests {
                     width: available.width.as_f32() - 2.,
                     height: available.height.as_f32() - 10.,
                     native_state,
+                    ..Default::default()
                 };
                 let WindowBounds::Maximized(bounds) = state.bounds(cx) else {
                     panic!("legacy records must still request native maximization");
@@ -324,6 +379,8 @@ mod tests {
             mode: Mode::Maximized,
             width: 1100.,
             height: 750.,
+            x: Some(120.),
+            y: Some(80.),
             native_state: None,
         };
         state.save(&path).unwrap();

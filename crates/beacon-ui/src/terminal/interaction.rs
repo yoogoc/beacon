@@ -14,6 +14,10 @@ pub(super) struct SearchState {
     pub dirty: bool,
     pub matches: Vec<Match>,
     pub current: Option<usize>,
+    compiled_query: String,
+    regex: Option<RegexSearch>,
+    last_scan: Option<std::time::Instant>,
+    _pending_scan: Option<Task<()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -73,26 +77,53 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(super) fn refresh_search(&mut self) {
+    pub(super) fn refresh_search(&mut self, force: bool, cx: &mut Context<Self>) {
         if !self.search.open || !self.search.dirty {
             return;
         }
+        let query_changed = self.search.query != self.search.compiled_query;
+        if !force
+            && !query_changed
+            && let Some(last) = self.search.last_scan
+            && last.elapsed() < std::time::Duration::from_millis(120)
+        {
+            if self.search._pending_scan.is_none() {
+                self.search._pending_scan = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(120))
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.search._pending_scan = None;
+                        if view.search.open && view.search.dirty {
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+            return;
+        }
+        self.search._pending_scan = None;
         self.search.dirty = false;
+        self.search.last_scan = Some(std::time::Instant::now());
+        if query_changed {
+            self.search.compiled_query.clone_from(&self.search.query);
+            self.search.regex = (!self.search.query.is_empty())
+                .then(|| RegexSearch::new(&regex::escape(&self.search.query)).ok())
+                .flatten();
+        }
         let previous = self
             .search
             .current
             .and_then(|index| self.search.matches.get(index))
             .cloned();
         self.search.matches.clear();
-        if !self.search.query.is_empty()
-            && let Ok(mut regex) = RegexSearch::new(&regex::escape(&self.search.query))
-        {
+        if let Some(regex) = self.search.regex.as_mut() {
             self.search.matches = RegexIter::new(
                 Point::new(self.term.topmost_line(), Column(0)),
                 Point::new(self.term.bottommost_line(), self.term.last_column()),
                 Direction::Right,
                 &self.term,
-                &mut regex,
+                regex,
             )
             .collect();
         }
@@ -116,7 +147,7 @@ impl TerminalView {
     }
 
     pub(super) fn find(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        self.refresh_search();
+        self.refresh_search(true, cx);
         let count = self.search.matches.len();
         if count == 0 {
             return;

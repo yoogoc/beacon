@@ -197,6 +197,14 @@ fn save_error(error: beacon_kube::Error) -> Apply {
     }
 }
 
+fn value_at_path(field: &str, edited: &Value) -> Option<String> {
+    let found = beacon_columns::path::evaluate(field, edited);
+    match found.first()? {
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MetadataGroup {
     Labels,
@@ -267,6 +275,7 @@ pub struct DetailView {
     yaml_baseline: String,
     save_method: SaveMethod,
     apply: Apply,
+    conflict_yaml_cache: std::cell::RefCell<Option<(SharedString, Option<Value>)>>,
     reviewing: bool,
 
     events: ResourceStore,
@@ -369,6 +378,7 @@ impl DetailView {
             yaml_baseline: String::new(),
             save_method: SaveMethod::default(),
             apply: Apply::Idle,
+            conflict_yaml_cache: std::cell::RefCell::new(None),
             reviewing: false,
             events: ResourceStore::new(),
             events_listed: false,
@@ -2603,78 +2613,79 @@ impl DetailView {
                     },
                 ))
                 .into_any_element(),
-            Apply::Refused(conflict) => v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(cx.theme().tone(Tone::Warning))
-                        .child(copyable_text(
-                            "apply-conflict",
-                            crate::i18n::message(
-                                "messages.not_applied",
-                                &[("value0", (conflict.summary()).to_string())],
+            Apply::Refused(conflict) => {
+                // Parse the edited manifest at most once per conflict render
+                // (cached against the YAML text) rather than once per field.
+                let edited = self.edited(cx);
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().tone(Tone::Warning))
+                            .child(copyable_text(
+                                "apply-conflict",
+                                crate::i18n::message(
+                                    "messages.not_applied",
+                                    &[("value0", (conflict.summary()).to_string())],
+                                )
+                                .to_string(),
+                            )),
+                    )
+                    .children(conflict.fields.iter().enumerate().map(|(index, field)| {
+                        let mine = edited
+                            .as_ref()
+                            .and_then(|value| value_at_path(field, value));
+                        h_flex()
+                            .id(("conflict-field", index))
+                            .flex_wrap()
+                            .gap_2()
+                            .items_baseline()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_family("monospace")
+                                    .text_color(cx.theme().foreground)
+                                    .child(copyable_text("field", field.clone())),
                             )
-                            .to_string(),
-                        )),
-                )
-                .children(conflict.fields.iter().enumerate().map(|(index, field)| {
-                    let mine = self.value_at(field, cx);
-                    h_flex()
-                        .id(("conflict-field", index))
-                        .flex_wrap()
-                        .gap_2()
-                        .items_baseline()
-                        .text_xs()
-                        .child(
-                            div()
-                                .font_family("monospace")
-                                .text_color(cx.theme().foreground)
-                                .child(copyable_text("field", field.clone())),
-                        )
-                        .child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(copyable_text(
-                                    "yours",
-                                    match mine {
-                                        Some(value) => crate::i18n::message(
-                                            "messages.yours_value",
-                                            &[("value", (value).to_string())],
-                                        )
-                                        .to_string(),
-                                        None => "yours: (removed)".to_string(),
-                                    },
-                                )),
-                        )
-                }))
-                .into_any_element(),
-        }
-    }
-
-    /// The value the edited YAML has at a conflicting field path.
-    ///
-    /// The API server writes paths like `.spec.replicas`, which the column
-    /// evaluator already reads. It also writes list keys as
-    /// `containers[name="app"]`, which it does not -- those resolve to nothing
-    /// and the row shows the path alone, which is still the useful half.
-    fn value_at(&self, field: &str, cx: &App) -> Option<String> {
-        let edited = self.edited(cx)?;
-        let found = beacon_columns::path::evaluate(field, &edited);
-        match found.first()? {
-            Value::String(text) => Some(text.clone()),
-            other => Some(other.to_string()),
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(copyable_text(
+                                        "yours",
+                                        match mine {
+                                            Some(value) => crate::i18n::message(
+                                                "messages.yours_value",
+                                                &[("value", (value).to_string())],
+                                            )
+                                            .to_string(),
+                                            None => {
+                                                crate::i18n::text("yours: (removed)").to_string()
+                                            }
+                                        },
+                                    )),
+                            )
+                    }))
+                    .into_any_element()
+            }
         }
     }
 
     fn edited(&self, cx: &App) -> Option<Value> {
-        // Not cached: this runs only while a conflict is on screen.
         if self.data_visible() {
-            self.data_draft(cx)
-        } else {
-            serde_saphyr::from_str(&self.yaml_editor.read(cx).value()).ok()
+            return self.data_draft(cx);
         }
+        let text = self.yaml_editor.read(cx).value();
+        let mut cache = self.conflict_yaml_cache.borrow_mut();
+        if let Some((cached_text, cached_value)) = cache.as_ref()
+            && *cached_text == text
+        {
+            return cached_value.clone();
+        }
+        let parsed = serde_saphyr::from_str(&text).ok();
+        *cache = Some((text, parsed.clone()));
+        parsed
     }
 
     fn render_events(&self, cx: &mut Context<Self>) -> AnyElement {

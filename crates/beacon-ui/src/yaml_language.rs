@@ -374,13 +374,17 @@ impl gpui_kit::component::input::CompletionProvider for Provider {
         offset: usize,
         _: lsp_types::CompletionContext,
         _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::App,
+        cx: &mut gpui_kit::App,
     ) -> gpui_kit::Task<anyhow::Result<lsp_types::CompletionResponse>> {
-        gpui_kit::Task::ready(Ok(lsp_types::CompletionResponse::Array(completions(
-            &self.0,
-            &text.to_string(),
-            offset,
-        ))))
+        let schema = self.0.clone();
+        let text = text.clone();
+        cx.background_executor().spawn(async move {
+            Ok(lsp_types::CompletionResponse::Array(completions(
+                &schema,
+                &text.to_string(),
+                offset,
+            )))
+        })
     }
     fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut gpui_kit::App) -> bool {
         new_text
@@ -394,9 +398,12 @@ impl gpui_kit::component::input::HoverProvider for Provider {
         text: &gpui_kit::base::input::Rope,
         offset: usize,
         _: &mut gpui_kit::Window,
-        _: &mut gpui_kit::App,
+        cx: &mut gpui_kit::App,
     ) -> gpui_kit::Task<anyhow::Result<Option<Hover>>> {
-        gpui_kit::Task::ready(Ok(hover(&self.0, &text.to_string(), offset)))
+        let schema = self.0.clone();
+        let text = text.clone();
+        cx.background_executor()
+            .spawn(async move { Ok(hover(&schema, &text.to_string(), offset)) })
     }
 }
 

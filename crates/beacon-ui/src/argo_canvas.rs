@@ -425,17 +425,31 @@ impl ArgoCanvas {
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let mut y = px(14.);
+                // Draw faint horizontal and vertical grid hairlines (~60 quads)
+                // instead of thousands of individual 1x1 dot quads per frame.
+                let grid_color = color.opacity(0.24);
+                let step = px(32.);
+                let mut x = px(16.);
+                while x < bounds.size.width {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            bounds.origin + point(x, px(0.)),
+                            size(px(1.), bounds.size.height),
+                        ),
+                        grid_color,
+                    ));
+                    x += step;
+                }
+                let mut y = px(16.);
                 while y < bounds.size.height {
-                    let mut x = px(14.);
-                    while x < bounds.size.width {
-                        window.paint_quad(fill(
-                            Bounds::new(bounds.origin + point(x, y), size(px(1.), px(1.))),
-                            color.opacity(0.65),
-                        ));
-                        x += px(18.);
-                    }
-                    y += px(18.);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            bounds.origin + point(px(0.), y),
+                            size(bounds.size.width, px(1.)),
+                        ),
+                        grid_color,
+                    ));
+                    y += step;
                 }
                 let mut path = PathBuilder::stroke(px(1.25));
                 for &(a, b) in &scene.graph.edges {

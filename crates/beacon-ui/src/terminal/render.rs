@@ -392,7 +392,7 @@ impl Render for TerminalView {
         {
             cx.notify();
         }
-        self.refresh_search();
+        self.refresh_search(false, cx);
         if matches!(self.state, State::Idle) {
             return v_flex()
                 .size_full()

@@ -29,12 +29,17 @@ enum Status {
     Ready(Arc<Schema>),
     Unavailable(String),
 }
+struct LocatedProblem {
+    problem: Problem,
+    start: gpui_kit::base::input::Position,
+    end: gpui_kit::base::input::Position,
+}
 pub(crate) struct YamlAssistance {
     session: Arc<ClusterSession>,
     resource: ApiResource,
     editor: Entity<EditorState>,
     status: Status,
-    problems: Vec<Problem>,
+    problems: Vec<LocatedProblem>,
     checking: bool,
     validation_enabled: bool,
     expanded: bool,
@@ -181,7 +186,20 @@ impl YamlAssistance {
             let draft = text.clone();
             let problems = cx
                 .background_executor()
-                .spawn(async move { yaml_language::analyze(&schema, &draft) })
+                .spawn(async move {
+                    yaml_language::analyze(&schema, &draft)
+                        .into_iter()
+                        .map(|problem| {
+                            let start = yaml_language::position(&draft, problem.range.start);
+                            let end = yaml_language::position(&draft, problem.range.end);
+                            LocatedProblem {
+                                problem,
+                                start,
+                                end,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 if !view.validation_enabled || view.editor.read(cx).value().as_ref() != text {
@@ -191,13 +209,12 @@ impl YamlAssistance {
                     let rope = editor.text().clone();
                     if let Some(diagnostics) = editor.diagnostics_mut() {
                         diagnostics.reset(&rope);
-                        diagnostics.extend(problems.iter().map(|problem| {
+                        diagnostics.extend(problems.iter().map(|located| {
                             Diagnostic::new(
-                                yaml_language::position(&text, problem.range.start)
-                                    ..yaml_language::position(&text, problem.range.end),
-                                problem.issue.message.clone(),
+                                located.start..located.end,
+                                located.problem.issue.message.clone(),
                             )
-                            .with_severity(if problem.syntax_error {
+                            .with_severity(if located.problem.syntax_error {
                                 DiagnosticSeverity::Error
                             } else {
                                 DiagnosticSeverity::Warning
@@ -236,7 +253,10 @@ impl Render for YamlAssistance {
                 cx.theme().muted_foreground,
             ),
             Status::Ready(schema) => {
-                let syntax_error = self.problems.iter().any(|problem| problem.syntax_error);
+                let syntax_error = self
+                    .problems
+                    .iter()
+                    .any(|located| located.problem.syntax_error);
                 let summary: String = if !self.validation_enabled {
                     "Schema ready".into()
                 } else if self.checking {
@@ -439,12 +459,10 @@ impl Render for YamlAssistance {
                                 .iter()
                                 .take(if self.expanded { 200 } else { 3 })
                                 .enumerate()
-                                .map(|(index, problem)| {
+                                .map(|(index, located)| {
                                     let editor = self.editor.clone();
-                                    let position = yaml_language::position(
-                                        &self.editor.read(cx).value(),
-                                        problem.range.start,
-                                    );
+                                    let position = located.start;
+                                    let problem = &located.problem;
                                     h_flex()
                                         .items_start()
                                         .gap_2()
