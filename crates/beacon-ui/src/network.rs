@@ -116,33 +116,52 @@ impl NetworkView {
                 }
                 continue;
             };
+            let can_watch = kind.supports("watch");
             let key =
                 WatchKey::all(kind.resource).in_namespace(self.object.metadata.namespace.clone());
-            let requested = key.clone();
+            if can_watch {
+                self._watches.push(drain_into(
+                    cx,
+                    self.session.subscribe(key),
+                    move |view, batch, _, cx| {
+                        let mut changed = false;
+                        for delta in &batch {
+                            match delta {
+                                Delta::Reset(_) => {
+                                    view.loading[index] = false;
+                                    view.errors[index] = None;
+                                    changed = true;
+                                }
+                                Delta::Error(error) => {
+                                    view.loading[index] = false;
+                                    view.errors[index] = Some(format!("{name}: {error}"));
+                                    changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if view.stores[index].apply_batch(batch) || changed {
+                            view.rebuild(cx);
+                        }
+                    },
+                    window,
+                ));
+                continue;
+            }
             let session = self.session.clone();
             let fetching = Bridge::global(cx).run_cancellable(async move {
                 session
-                    .list_objects(requested)
+                    .list_objects(key)
                     .await
                     .map_err(|error| error.user_message())
             });
             self._lists.push(cx.spawn_in(window, async move |this, cx| {
                 let result = fetching.result().await;
-                let _ = this.update_in(cx, |view, window, cx| {
+                let _ = this.update_in(cx, |view, _, cx| {
                     view.loading[index] = false;
                     match result {
                         Ok(Ok(objects)) => {
                             view.stores[index].apply(Delta::Reset(objects));
-                            view._watches.push(drain_into(
-                                cx,
-                                view.session.subscribe(key),
-                                move |view, batch, _, cx| {
-                                    if view.stores[index].apply_batch(batch) {
-                                        view.rebuild(cx);
-                                    }
-                                },
-                                window,
-                            ));
                         }
                         Ok(Err(error)) => view.errors[index] = Some(format!("{name}: {error}")),
                         Err(error) => view.errors[index] = Some(format!("{name}: {error}")),

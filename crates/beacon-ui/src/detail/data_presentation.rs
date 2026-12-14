@@ -455,8 +455,14 @@ impl DetailView {
     }
 
     pub(super) fn render_data(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !matches!(self.data, Data::Ready(_)) {
-            return self.notice("Reading the data…", Tone::Progressing, cx);
+        match &self.data {
+            Data::Unopened | Data::Loading => {
+                return self.notice("Reading the data…", Tone::Progressing, cx);
+            }
+            Data::Failed(error) => {
+                return self.notice(error.clone(), Tone::Critical, cx);
+            }
+            Data::Ready(_) => {}
         }
         let wide = self.data_browser.width.get() >= px(540.);
         let width = self.data_browser.width.clone();

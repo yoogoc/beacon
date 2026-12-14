@@ -133,34 +133,52 @@ impl ConfigurationUsageView {
             }
             let key = WatchKey::all(source.kind.resource.clone())
                 .in_namespace(self.object.metadata.namespace.clone());
+            if source.kind.supports("watch") {
+                source._watch = Some(drain_into(
+                    cx,
+                    self.session.subscribe(key),
+                    move |view, batch, _, cx| {
+                        let mut changed = false;
+                        let source = &mut view.sources[index];
+                        for delta in &batch {
+                            match delta {
+                                Delta::Reset(_) => {
+                                    source.listed = true;
+                                    source.error = None;
+                                    changed = true;
+                                }
+                                Delta::Error(error) => {
+                                    source.listed = true;
+                                    source.error =
+                                        Some(format!("{}: {error}", source.kind.resource.kind));
+                                    changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if source.store.apply_batch(batch) || changed {
+                            view.rebuild(cx);
+                        }
+                    },
+                    window,
+                ));
+                continue;
+            }
             let session = self.session.clone();
-            let requested = key.clone();
             let fetching = Bridge::global(cx).run_cancellable(async move {
                 session
-                    .list_objects(requested)
+                    .list_objects(key)
                     .await
                     .map_err(|error| error.user_message())
             });
             source._list = Some(cx.spawn_in(window, async move |view, cx| {
                 let result = fetching.result().await;
-                let _ = view.update_in(cx, |view, window, cx| {
+                let _ = view.update_in(cx, |view, _, cx| {
                     let source = &mut view.sources[index];
                     source.listed = true;
                     match result {
                         Ok(Ok(objects)) => {
                             source.store.apply(Delta::Reset(objects));
-                            if source.kind.supports("watch") {
-                                source._watch = Some(drain_into(
-                                    cx,
-                                    view.session.subscribe(key),
-                                    move |view, batch, _, cx| {
-                                        if view.sources[index].store.apply_batch(batch) {
-                                            view.rebuild(cx);
-                                        }
-                                    },
-                                    window,
-                                ));
-                            }
                         }
                         Ok(Err(error)) => {
                             source.error = Some(format!("{}: {error}", source.kind.resource.kind))

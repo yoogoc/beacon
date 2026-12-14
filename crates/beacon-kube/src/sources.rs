@@ -295,15 +295,38 @@ fn scan(root: &Path, recursive: bool, patterns: &str) -> (Vec<PathBuf>, Vec<Issu
 }
 
 fn read_config(path: &Path, fingerprint: &mut impl Hasher) -> Result<Kubeconfig, String> {
+    use std::sync::{LazyLock, Mutex};
+    type ParsedConfigEntry = ([u8; 32], Result<Kubeconfig, String>);
+    type ParsedConfigCache = std::collections::HashMap<PathBuf, ParsedConfigEntry>;
+    static PARSE_CACHE: LazyLock<Mutex<ParsedConfigCache>> =
+        LazyLock::new(|| Mutex::new(ParsedConfigCache::new()));
+
     path.hash(fingerprint);
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE_BYTES {
         return Err("Kubeconfig exceeds the 4 MiB limit.".into());
     }
     // Hash contents, rather than timestamps alone, to detect replacement and
-    // coarse-timestamp saves. Reading and parsing only run on background threads.
-    fs::read(path).map_err(|e| e.to_string())?.hash(fingerprint);
-    Kubeconfig::read_from(path).map_err(config_error)
+    // coarse-timestamp saves. Cache parsed configs by content digest so 2s
+    // background polls skip re-reading and re-parsing unchanged YAML files.
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    bytes.hash(fingerprint);
+    let digest = crate::store::sha256(&bytes);
+    if let Some((cached_digest, cached)) = PARSE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path)
+        && *cached_digest == digest
+    {
+        return cached.clone();
+    }
+    let parsed = Kubeconfig::read_from(path).map_err(config_error);
+    let mut cache = PARSE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 128 && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (digest, parsed.clone()));
+    parsed
 }
 fn config_error(error: kube::config::KubeconfigError) -> String {
     if let kube::config::KubeconfigError::Parse(error) = error {

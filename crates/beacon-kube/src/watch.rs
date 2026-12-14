@@ -31,7 +31,7 @@ use kube::{
 
 use crate::{
     session::HealthState,
-    store::{Delta, DeltaBatch, ObjectRef, ResourceStore, slim},
+    store::{Delta, DeltaBatch, ObjectRef, ResourceStore, slim_for_resource, slim_with_payload},
 };
 
 /// How long deltas accumulate before being sent. One frame at 60Hz: long enough
@@ -188,7 +188,11 @@ pub(crate) async fn snapshot(
     let mut objects = Vec::new();
     loop {
         let page = api.list(&params).await?;
-        objects.extend(page.items.into_iter().map(|object| Arc::new(slim(object))));
+        objects.extend(
+            page.items
+                .into_iter()
+                .map(|object| Arc::new(slim_for_resource(object, &key.resource))),
+        );
         match page.metadata.continue_.filter(|token| !token.is_empty()) {
             Some(token) => params = params.continue_token(&token),
             None => return Ok(objects),
@@ -244,12 +248,14 @@ struct WatchHandle {
 struct Progress {
     listed: AtomicBool,
     loading: AtomicBool,
+    last_error: Mutex<Option<String>>,
 }
 impl Default for Progress {
     fn default() -> Self {
         Self {
             listed: AtomicBool::new(false),
             loading: AtomicBool::new(true),
+            last_error: Mutex::new(None),
         }
     }
 }
@@ -327,6 +333,15 @@ impl Registry {
                 let mut batch = vec![Delta::Loading(
                     handle.progress.loading.load(Ordering::Acquire),
                 )];
+                if let Some(error) = handle
+                    .progress
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    batch.push(Delta::Error(error));
+                }
                 batch.extend(
                     lock(&handle.store)
                         .snapshot()
@@ -472,9 +487,18 @@ struct Coalescer {
     /// `Some` while a relist is in progress.
     relisting: Option<Vec<Arc<DynamicObject>>>,
     reported_loading: Option<bool>,
+    reported_error: Option<String>,
+    slim_payload: bool,
 }
 
 impl Coalescer {
+    fn for_resource(resource: &ApiResource) -> Self {
+        Self {
+            slim_payload: crate::data::is_keyed(&resource.group, &resource.kind),
+            ..Self::default()
+        }
+    }
+
     /// Takes one event. Returns whether the batch should be flushed right away
     /// rather than at the next tick.
     fn ingest(&mut self, event: Event<DynamicObject>) -> bool {
@@ -491,7 +515,7 @@ impl Coalescer {
                     self.pending.push(Delta::Loading(true));
                     self.reported_loading = Some(true);
                 }
-                let object = Arc::new(slim(object));
+                let object = Arc::new(slim_with_payload(object, self.slim_payload));
                 self.relisting
                     .get_or_insert_with(Vec::new)
                     .push(object.clone());
@@ -502,11 +526,15 @@ impl Coalescer {
                 let objects = self.relisting.take().unwrap_or_default();
                 self.pending.push(Delta::Reset(objects));
                 self.reported_loading = Some(false);
+                self.reported_error = None;
                 // The first screen should not wait for a tick.
                 true
             }
             Event::Apply(object) => {
-                self.pending.push(Delta::Upsert(Arc::new(slim(object))));
+                self.pending.push(Delta::Upsert(Arc::new(slim_with_payload(
+                    object,
+                    self.slim_payload,
+                ))));
                 self.pending.len() >= BATCH_LIMIT
             }
             Event::Delete(object) => {
@@ -520,7 +548,11 @@ impl Coalescer {
         self.pending.is_empty()
     }
 
-    fn failed(&mut self) {
+    fn failed(&mut self, error: String) {
+        if self.reported_error.as_deref() != Some(error.as_str()) {
+            self.pending.push(Delta::Error(error.clone()));
+            self.reported_error = Some(error);
+        }
         if self.relisting.take().is_some() && self.reported_loading != Some(false) {
             self.pending.push(Delta::Loading(false));
             self.reported_loading = Some(false);
@@ -547,7 +579,7 @@ async fn run(
     let mut stream = std::pin::pin!(make_stream());
     let mut backoff = watcher::DefaultBackoff::default();
 
-    let mut coalescer = Coalescer::default();
+    let mut coalescer = Coalescer::for_resource(&key.resource);
     let mut ticker = tokio::time::interval(BATCH_WINDOW);
     // The default behaviour is to catch up on missed ticks in a burst, which
     // would flush an empty batch several times over after any stall.
@@ -566,7 +598,7 @@ async fn run(
                 }
                 Some(Err(error)) => {
                     reporter.failed(&error);
-                    coalescer.failed();
+                    coalescer.failed(watch_error_message(&error));
                     (
                         true,
                         Some(backoff.next().expect("default watcher backoff retries indefinitely")),
@@ -594,6 +626,20 @@ async fn run(
     tracing::debug!(watch = %key.describe(), "watch stream ended");
 }
 
+fn watch_error_message(error: &watcher::Error) -> String {
+    match error {
+        watcher::Error::InitialListFailed(kube::Error::Api(status))
+        | watcher::Error::WatchStartFailed(kube::Error::Api(status))
+        | watcher::Error::WatchFailed(kube::Error::Api(status)) => {
+            crate::Error::Api(kube::Error::Api(status.clone())).user_message()
+        }
+        watcher::Error::WatchError(status) => {
+            crate::Error::Api(kube::Error::Api(status.clone())).user_message()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn flush(
     store: &Arc<Mutex<ResourceStore>>,
     subscribers: &Subscribers,
@@ -618,9 +664,20 @@ fn flush(
                     progress.listed.store(false, Ordering::Release);
                 }
             }
+            Delta::Error(message) => {
+                progress.loading.store(false, Ordering::Release);
+                *progress
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(message.clone());
+            }
             Delta::Reset(_) => {
                 progress.listed.store(true, Ordering::Release);
                 progress.loading.store(false, Ordering::Release);
+                *progress
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
             }
             _ => {}
         }
@@ -835,6 +892,7 @@ mod tests {
             .iter()
             .map(|delta| match delta {
                 Delta::Loading(loading) => format!("loading:{loading}"),
+                Delta::Error(error) => format!("error:{error}"),
                 Delta::Reset(objects) => format!(
                     "reset[{}]",
                     objects
@@ -897,10 +955,13 @@ mod tests {
         coalescer.ingest(Event::InitApply(pod("partial")));
         store.apply_batch(coalescer.take());
         assert_eq!(store.len(), 2);
-        coalescer.failed();
-        assert_eq!(names(&coalescer.take()), ["loading:false"]);
+        coalescer.failed("forbidden".into());
+        assert_eq!(
+            names(&coalescer.take()),
+            ["error:forbidden", "loading:false"]
+        );
         coalescer.ingest(Event::Init);
-        coalescer.failed();
+        coalescer.failed("forbidden".into());
         assert!(
             coalescer.is_empty(),
             "repeated failures do not flood subscribers"

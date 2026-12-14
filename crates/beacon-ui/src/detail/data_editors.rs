@@ -51,15 +51,59 @@ pub(super) fn id(entry: &DataEntry) -> String {
 
 impl DetailView {
     pub(super) fn load_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._data_load_task = None;
+        if !beacon_kube::store::is_payload_slimmed(&self.object) {
+            let object = self.object.clone();
+            self.populate_data(&object, window, cx);
+            return;
+        }
+
+        // Large ConfigMaps/Secrets keep digest sentinels in the watch store to
+        // bound memory; fetch the full object on demand when inspecting Data.
+        self.data = Data::Loading;
+        let session = self.session.clone();
+        let resource = self.kind.resource.clone();
+        let target = self.target.clone();
+        let fetching = Bridge::global(cx).run_cancellable(async move {
+            session
+                .get_object(resource, target.namespace, target.name)
+                .await
+                .map_err(|error| error.user_message())
+        });
+        self._data_load_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = fetching.result().await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view._data_load_task = None;
+                match result {
+                    Ok(Ok(object)) => view.populate_data(&object, window, cx),
+                    Ok(Err(error)) => {
+                        view.data = Data::Failed(error);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        view.data = Data::Failed(error.to_string());
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+    }
+
+    pub(super) fn populate_data(
+        &mut self,
+        object: &DynamicObject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.data_browser.selected_key.take();
-        // The Data tab uses the store object without a network request. Pin the
-        // baseline until save succeeds, including when watches refresh overview.
-        self.data_baseline = serde_json::to_value(&*self.object).ok().map(|mut object| {
+        // Pin the baseline until save succeeds, including when watches refresh
+        // overview.
+        self.data_baseline = serde_json::to_value(object).ok().map(|mut object| {
             object["apiVersion"] = Value::String(self.kind.resource.api_version.clone());
             object["kind"] = Value::String(self.kind.resource.kind.clone());
             object
         });
-        let mut keys: Vec<_> = data::read(&self.object, self.kind.resource.kind == "Secret")
+        let mut keys: Vec<_> = data::read(object, self.kind.resource.kind == "Secret")
             .into_iter()
             .map(|entry| DataKey {
                 entry,
@@ -78,7 +122,7 @@ impl DetailView {
         if crate::service_account_secret::supported(
             &self.kind.resource.group,
             &self.kind.resource.kind,
-            &self.object,
+            object,
         ) {
             keys.sort_by_key(|key| {
                 crate::service_account_secret::Key::of(&key.entry.key).map_or(3, |key| key.order())

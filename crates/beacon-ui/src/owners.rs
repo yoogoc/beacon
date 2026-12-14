@@ -37,7 +37,7 @@ impl OwnerLink {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ReplicaSetOwner {
     target: ObjectRef,
     uid: String,
@@ -136,29 +136,106 @@ pub(crate) fn replica_set_parents(uid: &str, replica_set: &DynamicObject) -> Vec
     owner_links(replica_set)
 }
 
+pub(crate) struct ReplicaSetResolution {
+    pub resolved: ResolvedOwners,
+    pub failed: BTreeSet<ReplicaSetOwner>,
+}
+
 pub(crate) async fn resolve_replica_sets(
     session: Arc<ClusterSession>,
     resource: ApiResource,
     targets: BTreeSet<ReplicaSetOwner>,
-) -> ResolvedOwners {
-    stream::iter(targets)
+) -> ReplicaSetResolution {
+    let mut by_namespace: BTreeMap<Option<String>, Vec<ReplicaSetOwner>> = BTreeMap::new();
+    for key in targets {
+        by_namespace
+            .entry(key.target.namespace.clone())
+            .or_default()
+            .push(key);
+    }
+
+    let mut resolved = ResolvedOwners::new();
+    let mut failed = BTreeSet::new();
+    let mut individual = Vec::new();
+
+    // When a namespace needs several ReplicaSets, one metadata-only LIST
+    // replaces an N+1 GET storm. Fall back to per-object GETs when `list` is
+    // denied or only 1-2 ReplicaSets are needed.
+    for (namespace, keys) in by_namespace {
+        if keys.len() >= 3 {
+            match beacon_kube::search::owner_metadata_in(&session, &resource, namespace.as_deref())
+                .await
+            {
+                Ok(items) => {
+                    let by_name: std::collections::HashMap<_, _> = items
+                        .into_iter()
+                        .map(|item| (item.name.clone(), item))
+                        .collect();
+                    for key in keys {
+                        let parents = by_name
+                            .get(&key.target.name)
+                            .filter(|item| item.uid.as_deref() == Some(key.uid.as_str()))
+                            .map(|item| {
+                                item.owner_references
+                                    .iter()
+                                    .filter(|owner| {
+                                        !owner.kind.is_empty() && !owner.name.is_empty()
+                                    })
+                                    .map(|owner| OwnerLink {
+                                        api_version: owner.api_version.clone(),
+                                        kind: owner.kind.clone(),
+                                        name: owner.name.clone(),
+                                        uid: owner.uid.clone(),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        resolved.insert(key, parents);
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    individual.extend(keys);
+                }
+            }
+        } else {
+            individual.extend(keys);
+        }
+    }
+
+    let fetched: Vec<_> = stream::iter(individual)
         .map(|key| {
             let session = session.clone();
             let resource = resource.clone();
             async move {
-                let parents = session
+                let result = session
                     .get_object(
                         resource,
                         key.target.namespace.clone(),
                         key.target.name.clone(),
                     )
-                    .await
-                    .map(|object| replica_set_parents(&key.uid, &object))
-                    .unwrap_or_default();
-                (key, parents)
+                    .await;
+                (key, result)
             }
         })
         .buffer_unordered(8)
         .collect()
-        .await
+        .await;
+
+    for (key, result) in fetched {
+        match result {
+            Ok(object) => {
+                let parents = replica_set_parents(&key.uid, &object);
+                resolved.insert(key, parents);
+            }
+            Err(error) if error.is_not_found() => {
+                resolved.insert(key, Vec::new());
+            }
+            Err(_) => {
+                failed.insert(key);
+            }
+        }
+    }
+
+    ReplicaSetResolution { resolved, failed }
 }

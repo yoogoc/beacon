@@ -189,6 +189,8 @@ pub struct ClusterView {
     /// instant, and what a tab is for -- but stops the two timers that exist
     /// only to repaint: see [`Self::set_visible`].
     visible: bool,
+    clock_active: bool,
+    metrics_scope: Option<beacon_kube::MetricsScope>,
 
     // Dropping any of these stops the work behind it.
     _health: Task<()>,
@@ -396,6 +398,8 @@ impl ClusterView {
             releases: Releases::Unopened,
             overview: None,
             visible: true,
+            clock_active: false,
+            metrics_scope: None,
             _health: Task::ready(()),
             _namespaces: Task::ready(()),
             _objects: Vec::new(),
@@ -489,14 +493,13 @@ impl ClusterView {
                 view.set_visible(visible && self.mode == Mode::Overview, window, cx)
             });
         }
-
-        if visible && !self.is_idle() && self.mode != Mode::Overview {
-            self.start_clock(cx);
-            self.watch_metrics(window, cx);
-        } else {
-            self._clock = Task::ready(());
-            self._metrics = Task::ready(());
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |view, cx| {
+                view.set_visible(visible && self.mode == Mode::Objects, window, cx)
+            });
         }
+
+        self.sync_timers(window, cx);
         cx.notify();
     }
 
@@ -774,10 +777,19 @@ impl ClusterView {
                 view.set_visible(self.visible && mode == Mode::Overview, window, cx)
             });
         }
-        if mode == Mode::Overview {
-            self._clock = Task::ready(());
-            self._metrics = Task::ready(());
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |view, cx| {
+                view.set_visible(self.visible && mode == Mode::Objects, window, cx)
+            });
         }
+        if mode != Mode::Objects {
+            self._objects.clear();
+            self.table
+                .update(cx, |state, _| state.delegate_mut().clear_objects());
+        } else if self._objects.is_empty() && self.kind.is_some() {
+            self.watch_objects(window, cx);
+        }
+        self.sync_timers(window, cx);
         if mode == Mode::Releases {
             self.load_releases(window, cx);
         }
@@ -1497,6 +1509,7 @@ impl ClusterView {
         self.scoped_to = scope;
         self.watch_objects(window, cx);
         self.load_columns(window, cx);
+        self.sync_timers(window, cx);
         // Permissions are per namespace, so the answer for the last scope says
         // nothing about this one.
         self.load_rules(window, cx);
@@ -1668,16 +1681,13 @@ impl ClusterView {
             return;
         }
 
-        if self.kind.is_none() && self.visible {
-            self.start_clock(cx);
-            self.watch_metrics(window, cx);
-        }
         tracing::info!(kind = %kind.display_name(), "showing");
         self.mode = Mode::Objects;
         if let Some(overview) = &self.overview {
             overview.update(cx, |view, cx| view.set_visible(false, window, cx));
         }
         self.kind = Some(kind);
+        self.sync_timers(window, cx);
         self.toolbar_open = false;
         self.list_settings.close();
         self.filter_menu_open = None;
@@ -2009,19 +2019,67 @@ impl ClusterView {
         );
     }
 
+    fn desired_metrics_scope(&self) -> Option<beacon_kube::MetricsScope> {
+        if !self.visible
+            || self.mode != Mode::Objects
+            || matches!(
+                self.session.connection_options().metrics,
+                beacon_kube::connection::MetricsSource::Disabled
+            )
+        {
+            return None;
+        }
+        let kind = self.kind.as_ref()?;
+        if !kind.resource.group.is_empty() {
+            return None;
+        }
+        match kind.resource.kind.as_str() {
+            "Pod" => Some(beacon_kube::MetricsScope::Pods(self.only_namespace())),
+            "Node" => Some(beacon_kube::MetricsScope::Nodes),
+            _ => None,
+        }
+    }
+
+    fn sync_timers(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let should_tick = self.visible && self.mode == Mode::Objects && self.kind.is_some();
+        if should_tick != self.clock_active {
+            self.clock_active = should_tick;
+            if should_tick {
+                self.start_clock(cx);
+            } else {
+                self._clock = Task::ready(());
+            }
+        }
+
+        let desired_metrics = self.desired_metrics_scope();
+        if desired_metrics != self.metrics_scope {
+            self.metrics_scope = desired_metrics.clone();
+            match desired_metrics {
+                Some(scope) => self.watch_metrics(scope, window, cx),
+                None => self._metrics = Task::ready(()),
+            }
+        }
+    }
+
     /// Re-reads CPU and memory on a timer.
     ///
     /// Usage is the one thing here that is only interesting when it is
     /// current, so it is polled rather than watched -- metrics-server has no
     /// watch endpoint to use even if we wanted one.
-    fn watch_metrics(&mut self, _window: &Window, cx: &mut Context<Self>) {
+    fn watch_metrics(
+        &mut self,
+        scope: beacon_kube::MetricsScope,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let session = self.session.clone();
 
         self._metrics = cx.spawn(async move |this, cx| {
             loop {
                 let reading = cx.update(|cx| {
                     let session = session.clone();
-                    Bridge::global(cx).run(async move { session.metrics().await })
+                    let scope = scope.clone();
+                    Bridge::global(cx).run(async move { session.metrics_for(Some(scope)).await })
                 });
 
                 if let Ok(metrics) = reading.await {

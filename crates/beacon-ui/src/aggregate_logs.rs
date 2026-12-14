@@ -30,6 +30,11 @@ use std::{
 };
 
 const ALL: &str = "All containers";
+/// Cap simultaneous pod log streams so a broad selector cannot open hundreds
+/// of concurrent HTTP/2 streams against the API server.
+const MAX_CONCURRENT_STREAMS: usize = 32;
+/// Bounded concurrency for exporting aggregated logs.
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 struct Running {
     restart: i64,
     _task: Task<()>,
@@ -61,9 +66,9 @@ pub(crate) struct AggregateLogs {
     follow: bool,
     previous: bool,
     loading: usize,
+    omitted_streams: usize,
     message: Option<String>,
     downloading: bool,
-    _lists: Vec<Task<()>>,
     _watches: Vec<Task<()>>,
     _download: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -185,9 +190,9 @@ impl AggregateLogs {
             follow: true,
             previous: false,
             loading: 0,
+            omitted_streams: 0,
             message: None,
             downloading: false,
-            _lists: vec![],
             _watches: vec![],
             _download: None,
             _subscriptions: vec![],
@@ -314,9 +319,9 @@ impl AggregateLogs {
         self.errors.clear();
     }
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self._lists.clear();
         self._watches.clear();
         self.streams.clear();
+        self.omitted_streams = 0;
         self.clear_logs(cx);
         self.message = None;
         self.list_errors.clear();
@@ -336,43 +341,54 @@ impl AggregateLogs {
         for (index, namespace) in self.namespaces.clone().into_iter().enumerate() {
             let mut key = WatchKey::all(beacon_kube::resources::pod()).in_namespace(namespace);
             key.labels = Some(query.clone());
-            let session = self.session.clone();
-            let requested = key.clone();
-            let listing = Bridge::global(cx).run_cancellable(async move {
-                session
-                    .list_objects(requested)
-                    .await
-                    .map_err(|error| error.user_message())
-            });
-            self._lists.push(cx.spawn_in(window, async move |this, cx| {
-                let result = listing.result().await;
-                let _ = this.update_in(cx, |view, window, cx| {
-                    view.loading = view.loading.saturating_sub(1);
-                    match result {
-                        Ok(Ok(objects)) => {
-                            view.pods[index].apply(Delta::Reset(objects));
-                            view.sync(window, cx);
-                            view._watches.push(drain_into(
-                                cx,
-                                view.session.subscribe(key),
-                                move |view, batch, window, cx| {
-                                    if view.pods[index].apply_batch(batch) {
-                                        view.sync(window, cx);
+            let mut scope_settled = false;
+            let mut last_error: Option<String> = None;
+            self._watches.push(drain_into(
+                cx,
+                self.session.subscribe(key),
+                move |view, batch, window, cx| {
+                    let mut status_changed = false;
+                    for delta in &batch {
+                        match delta {
+                            Delta::Reset(_) => {
+                                if !scope_settled {
+                                    scope_settled = true;
+                                    view.loading = view.loading.saturating_sub(1);
+                                }
+                                if let Some(previous) = last_error.take()
+                                    && let Some(pos) =
+                                        view.list_errors.iter().position(|e| e == &previous)
+                                {
+                                    view.list_errors.remove(pos);
+                                }
+                                status_changed = true;
+                            }
+                            Delta::Error(error) => {
+                                if !scope_settled {
+                                    scope_settled = true;
+                                    view.loading = view.loading.saturating_sub(1);
+                                }
+                                if last_error.as_deref() != Some(error.as_str()) {
+                                    if let Some(previous) = last_error.replace(error.clone())
+                                        && let Some(pos) =
+                                            view.list_errors.iter().position(|e| e == &previous)
+                                    {
+                                        view.list_errors.remove(pos);
                                     }
-                                },
-                                window,
-                            ));
-                        }
-                        Ok(Err(error)) => {
-                            view.list_errors.push(error);
-                        }
-                        Err(error) => {
-                            view.list_errors.push(error.to_string());
+                                    view.list_errors.push(error.clone());
+                                }
+                                status_changed = true;
+                            }
+                            _ => {}
                         }
                     }
-                    cx.notify();
-                });
-            }));
+                    if view.pods[index].apply_batch(batch) || status_changed {
+                        view.sync(window, cx);
+                        cx.notify();
+                    }
+                },
+                window,
+            ));
         }
         cx.notify();
     }
@@ -416,12 +432,16 @@ impl AggregateLogs {
                 .flat_map(|store| store.iter().map(|(_, pod)| pod)),
             self.selected_container.as_deref(),
         );
+        let desired_count = desired.len();
         self.streams
             .retain(|source, running| desired.get(source) == Some(&running.restart));
         self.errors.retain(|source, _| desired.contains_key(source));
         for (source, restart) in desired {
             if self.streams.contains_key(&source) {
                 continue;
+            }
+            if self.streams.len() >= MAX_CONCURRENT_STREAMS {
+                break;
             }
             let stream = self.session.follow_logs(
                 source.namespace.clone(),
@@ -475,6 +495,7 @@ impl AggregateLogs {
                 },
             );
         }
+        self.omitted_streams = desired_count.saturating_sub(self.streams.len());
         cx.notify();
     }
     fn at_tail(&self) -> bool {
@@ -574,27 +595,43 @@ impl AggregateLogs {
                 tokio::fs::create_dir(&destination)
                     .await
                     .map_err(|error| error.to_string())?;
+                use futures::stream::{self, StreamExt as _};
+                let results: Vec<_> = stream::iter(sources)
+                    .map(|source| {
+                        let session = session.clone();
+                        let destination = destination.clone();
+                        async move {
+                            let path = destination.join(format!(
+                                "{}_{}_{}_{}.log",
+                                source.namespace, source.pod, source.container, source.uid
+                            ));
+                            let options = LogOptions {
+                                container: Some(source.container.clone()),
+                                previous,
+                                timestamps: true,
+                                since_time,
+                                until_time,
+                            };
+                            session
+                                .download_logs(
+                                    source.namespace.clone(),
+                                    source.pod.clone(),
+                                    options,
+                                    path,
+                                )
+                                .await
+                                .map_err(|error| format!("{} {error}", source.prefix()))
+                        }
+                    })
+                    .buffer_unordered(MAX_CONCURRENT_DOWNLOADS)
+                    .collect()
+                    .await;
                 let mut failures = Vec::new();
                 let mut count = 0;
-                for source in sources {
-                    let path = destination.join(format!(
-                        "{}_{}_{}_{}.log",
-                        source.namespace, source.pod, source.container, source.uid
-                    ));
-                    let options = LogOptions {
-                        container: Some(source.container.clone()),
-                        previous,
-                        timestamps: true,
-                        since_time,
-                        until_time,
-                    };
-                    match session
-                        .clone()
-                        .download_logs(source.namespace.clone(), source.pod.clone(), options, path)
-                        .await
-                    {
+                for result in results {
+                    match result {
                         Ok(_) => count += 1,
-                        Err(error) => failures.push(format!("{} {error}", source.prefix())),
+                        Err(error) => failures.push(error),
                     }
                 }
                 Ok::<_, String>((count, failures))
@@ -779,6 +816,29 @@ impl Render for AggregateLogs {
             )
             .when(self.loading > 0, |view| {
                 view.child(crate::i18n::text("Loading matching Pods…"))
+            })
+            .when(self.omitted_streams > 0, |view| {
+                let shown = self.streams.len();
+                let total = shown + self.omitted_streams;
+                view.child(
+                    div()
+                        .id("aggregate-stream-limit")
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(
+                            crate::i18n::message(
+                                "messages.aggregate_stream_limit",
+                                &[
+                                    ("shown", shown.to_string()),
+                                    ("total", total.to_string()),
+                                    ("limit", MAX_CONCURRENT_STREAMS.to_string()),
+                                ],
+                            )
+                            .to_string(),
+                        ),
+                )
             })
             .children(
                 self.errors

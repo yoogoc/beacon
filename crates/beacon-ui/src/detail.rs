@@ -133,7 +133,10 @@ struct DataKey {
 enum Data {
     /// Nobody has opened the tab yet, so no editors have been built.
     Unopened,
+    /// A large slimmed Secret or ConfigMap is being fetched in full.
+    Loading,
     Ready(Vec<DataKey>),
+    Failed(String),
 }
 
 enum SecretOverview {
@@ -221,6 +224,7 @@ pub struct DetailView {
     header: header::HeaderState,
     tabs: Vec<DetailTab>,
     tab: DetailTab,
+    visible: bool,
     labels_expanded: bool,
     annotations_expanded: bool,
     expanded_sections: BTreeSet<String>,
@@ -275,6 +279,7 @@ pub struct DetailView {
     now: Timestamp,
 
     _yaml_task: Option<Task<()>>,
+    _data_load_task: Option<Task<()>>,
     _apply_task: Option<Task<()>>,
     _review_task: Option<Task<()>>,
     _events_task: Option<Task<()>>,
@@ -326,6 +331,7 @@ impl DetailView {
             object,
             secret_overview,
             tab: DetailTab::Overview,
+            visible: true,
             labels_expanded: false,
             annotations_expanded: false,
             expanded_sections: BTreeSet::new(),
@@ -369,6 +375,7 @@ impl DetailView {
             rules,
             now: Timestamp::now(),
             _yaml_task: None,
+            _data_load_task: None,
             _apply_task: None,
             _review_task: None,
             _events_task: None,
@@ -436,7 +443,7 @@ impl DetailView {
                         Some(editor.read(cx).value().as_ref()) != keys[index].entry.text.as_deref()
                     })
                 }),
-                Data::Unopened => false,
+                Data::Unopened | Data::Loading | Data::Failed(_) => false,
             }
     }
 
@@ -482,11 +489,12 @@ impl DetailView {
         if data::is_keyed(&self.kind.resource.group, &self.kind.resource.kind)
             && (self.object.data.get("data") != object.data.get("data")
                 || self.object.data.get("binaryData") != object.data.get("binaryData"))
-            && matches!(self.data, Data::Ready(_))
+            && matches!(self.data, Data::Ready(_) | Data::Loading | Data::Failed(_))
             && !self.busy()
             && !self.data_changed(cx)
         {
             self.data = Data::Unopened;
+            self._data_load_task = None;
             self.data_baseline = None;
             self.data_browser.recent.clear();
             self.data_browser.modified.clear();
@@ -533,6 +541,28 @@ impl DetailView {
         cx.notify();
     }
 
+    pub(crate) fn set_visible(
+        &mut self,
+        visible: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if let Some(metrics) = &self.metrics {
+            metrics.update(cx, |view, cx| {
+                view.set_visible(visible && self.tab == DetailTab::Metrics, window, cx)
+            });
+        }
+        if visible {
+            self.start_clock(cx);
+        } else {
+            self._clock = Task::ready(());
+        }
+    }
+
     pub(crate) fn select(&mut self, tab: DetailTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.contains(&tab) {
             return;
@@ -552,7 +582,7 @@ impl DetailView {
         }
         if let Some(metrics) = &self.metrics {
             metrics.update(cx, |view, cx| {
-                view.set_visible(tab == DetailTab::Metrics, window, cx)
+                view.set_visible(self.visible && tab == DetailTab::Metrics, window, cx)
             });
         }
         match tab {
@@ -878,19 +908,25 @@ impl DetailView {
                 view.apply = match result {
                     Ok(Ok(Applied::Ok(object))) => {
                         // The watch may still hold the pre-save object. Rebuild
-                        // Data from the server's response, including defaulting
-                        // and admission changes, then fetch full YAML if needed.
+                        // Data from the server's full response, including
+                        // defaulting and admission changes, while keeping the
+                        // cached store copy slim.
+                        let full = *object;
                         view.refresh(
-                            Arc::new(beacon_kube::store::slim(*object)),
+                            Arc::new(beacon_kube::store::slim_for_resource(
+                                full.clone(),
+                                &view.kind.resource,
+                            )),
                             view.rules.clone(),
                             cx,
                         );
                         view.yaml = Yaml::Unopened;
                         view.data = Data::Unopened;
+                        view._data_load_task = None;
                         view.data_browser.modified.clear();
                         view.data_browser.deleted.clear();
                         if view.data_visible() {
-                            view.load_data(window, cx);
+                            view.populate_data(&full, window, cx);
                         } else {
                             view.load_yaml(window, cx);
                         }
@@ -1108,13 +1144,21 @@ impl DetailView {
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let updated = this.update(cx, |view, cx| {
+                    if !view.visible {
+                        return;
+                    }
                     view.now = Timestamp::now();
                     if view.tab == DetailTab::Overview
                         && let Some(canvas) = &view.argo_canvas
                     {
                         canvas.update(cx, |canvas, cx| canvas.tick(view.now, cx));
                     }
-                    cx.notify();
+                    // Static tabs (YAML, Data, Network, Related, UsedBy,
+                    // Configuration, History, Pods, Metrics) do not display
+                    // per-second relative ages from `DetailView::now`.
+                    if matches!(view.tab, DetailTab::Overview | DetailTab::Events) {
+                        cx.notify();
+                    }
                 });
                 if updated.is_err() {
                     break;
@@ -2902,10 +2946,10 @@ impl DetailView {
         ));
         let sources = self.owner_sources.clone();
         self._owners_task = Some(cx.spawn(async move |this, cx| {
-            if let Ok(resolved) = fetching.result().await {
+            if let Ok(resolution) = fetching.result().await {
                 let _ = this.update(cx, |view, cx| {
                     if view.owner_sources == sources {
-                        view.resolved_owners = resolved;
+                        view.resolved_owners = resolution.resolved;
                         cx.notify();
                     }
                 });

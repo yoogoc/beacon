@@ -212,31 +212,50 @@ impl RelatedView {
             self.sources[index].error = None;
             let key = WatchKey::all(kind.resource.clone())
                 .in_namespace(self.object.metadata.namespace.clone());
+            if kind.supports("watch") {
+                self.sources[index]._watch = Some(drain_into(
+                    cx,
+                    self.session.subscribe(key),
+                    move |view, batch, _, cx| {
+                        let mut changed = false;
+                        for delta in &batch {
+                            match delta {
+                                Delta::Reset(_) => {
+                                    view.sources[index].listed = true;
+                                    view.sources[index].error = None;
+                                    changed = true;
+                                }
+                                Delta::Error(error) => {
+                                    view.sources[index].listed = true;
+                                    view.sources[index].error =
+                                        Some(format!("{}: {error}", view.sources[index].name));
+                                    changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if view.stores[index].apply_batch(batch) || changed {
+                            view.rebuild(cx);
+                        }
+                    },
+                    window,
+                ));
+                continue;
+            }
             let session = self.session.clone();
-            let requested = key.clone();
             let fetching = Bridge::global(cx).run_cancellable(async move {
                 session
-                    .list_objects(requested)
+                    .list_objects(key)
                     .await
                     .map_err(|error| error.user_message())
             });
             self.sources[index]._list = Some(cx.spawn_in(window, async move |this, cx| {
                 let result = fetching.result().await;
-                let _ = this.update_in(cx, |view, window, cx| {
+                let _ = this.update_in(cx, |view, _, cx| {
                     view.sources[index].listed = true;
                     match result {
                         Ok(Ok(objects)) => {
                             view.stores[index].apply(Delta::Reset(objects));
-                            view.sources[index]._watch = Some(drain_into(
-                                cx,
-                                view.session.subscribe(key),
-                                move |view, batch, _, cx| {
-                                    if view.stores[index].apply_batch(batch) {
-                                        view.rebuild(cx);
-                                    }
-                                },
-                                window,
-                            ));
                         }
                         Ok(Err(error)) => {
                             view.sources[index].error =

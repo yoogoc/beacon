@@ -1,5 +1,6 @@
 //! Metadata-only object catalog for cross-kind search. Never retains Secret contents.
 use crate::{ClusterSession, Kind, ObjectRef, Result};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::{
     Api,
     api::{DynamicObject, ListParams},
@@ -10,6 +11,46 @@ use std::collections::BTreeMap;
 pub struct Object {
     pub reference: ObjectRef,
     pub labels: BTreeMap<String, String>,
+}
+
+/// Lightweight owner metadata returned by `list_metadata`, avoiding full object bodies.
+#[derive(Debug, Clone)]
+pub struct OwnerMeta {
+    pub name: String,
+    pub uid: Option<String>,
+    pub owner_references: Vec<OwnerReference>,
+}
+
+/// Lists owner references for a resource kind in one namespace (or cluster-wide)
+/// using metadata-only pagination.
+pub async fn owner_metadata_in(
+    session: &ClusterSession,
+    resource: &kube::api::ApiResource,
+    namespace: Option<&str>,
+) -> Result<Vec<OwnerMeta>> {
+    let api: Api<DynamicObject> = match namespace {
+        Some(ns) => Api::namespaced_with(session.client().clone(), ns, resource),
+        None => Api::all_with(session.client().clone(), resource),
+    };
+    let mut params = ListParams::default().limit(500);
+    let mut items = Vec::new();
+    loop {
+        let page = api.list_metadata(&params).await?;
+        for object in page.items {
+            if let Some(name) = object.metadata.name {
+                items.push(OwnerMeta {
+                    name,
+                    uid: object.metadata.uid,
+                    owner_references: object.metadata.owner_references.unwrap_or_default(),
+                });
+            }
+        }
+        match page.metadata.continue_.filter(|token| !token.is_empty()) {
+            Some(token) => params = params.continue_token(&token),
+            None => break,
+        }
+    }
+    Ok(items)
 }
 
 /// All namespaces, paginated to avoid server defaults silently truncating the catalog.

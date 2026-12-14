@@ -6,9 +6,89 @@
 //! stream, so a view can read it synchronously without touching a lock the
 //! network side holds.
 
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{collections::HashMap, fmt, fmt::Write as _, sync::Arc};
 
-use kube::api::DynamicObject;
+use kube::api::{ApiResource, DynamicObject};
+use serde_json::Value;
+
+/// Threshold above which a ConfigMap or Secret entry's payload is stripped from
+/// the watch store and replaced by a content-digest sentinel. Normal entries
+/// stay inline so the Data tab opens synchronously without an extra request;
+/// large blobs (e.g. Helm releases or bulky binaries) are fetched on demand.
+pub const SLIM_DATA_THRESHOLD: usize = 64 * 1024;
+const SLIM_SENTINEL_KEY: &str = "$beaconSlim";
+
+/// Minimal dependency-free SHA-256 (FIPS 180-4) for cache fingerprints and
+/// slimmed payload change detection.
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).next_multiple_of(64));
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for block in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(delta);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *chunk = word.to_be_bytes();
+    }
+    out
+}
 
 /// Identifies one object within a single resource kind.
 ///
@@ -58,6 +138,8 @@ pub enum Delta {
     /// Listing is still in progress, or has stopped on an error. Objects
     /// received so far remain usable; only Reset denotes a complete snapshot.
     Loading(bool),
+    /// The watch encountered an API or transport error (e.g. 403 Forbidden).
+    Error(String),
     /// Replace everything. Sent for the initial list, after a watch desync, and
     /// to a subscriber that joins an already-running watch.
     Reset(Vec<Arc<DynamicObject>>),
@@ -87,7 +169,7 @@ impl ResourceStore {
     /// Applies one delta. Returns whether anything actually changed.
     pub fn apply(&mut self, delta: Delta) -> bool {
         let changed = match delta {
-            Delta::Loading(_) => false,
+            Delta::Loading(_) | Delta::Error(_) => false,
             Delta::Reset(objects) => {
                 self.objects = objects
                     .into_iter()
@@ -173,10 +255,31 @@ fn same_version(a: &DynamicObject, b: &DynamicObject) -> bool {
 /// view reads.
 ///
 /// `managedFields` alone is routinely larger than the rest of a Pod, and
-/// `last-applied-configuration` is a second full copy of the manifest. Together
-/// they are most of the memory a large cluster costs us. The detail pane fetches
-/// the object again when it needs the real YAML.
-pub fn slim(mut object: DynamicObject) -> DynamicObject {
+/// `last-applied-configuration` is a second full copy of the manifest. For
+/// `Secret` and `ConfigMap` objects, oversized `data`/`binaryData` entries and
+/// Helm release blobs are replaced with content-digest sentinels while
+/// preserving key presence and change detection. The detail pane fetches the
+/// full object on demand when it needs YAML or slimmed data entries.
+pub fn slim(object: DynamicObject) -> DynamicObject {
+    let keyed = object.types.as_ref().is_some_and(|types| {
+        types.api_version == "v1" && matches!(types.kind.as_str(), "Secret" | "ConfigMap")
+    }) || object.data.get("type").and_then(Value::as_str) == Some("helm.sh/release.v1");
+    slim_with_payload(object, keyed)
+}
+
+/// Like [`slim`], using the watch's [`ApiResource`] because list/watch items
+/// frequently omit `apiVersion` and `kind`.
+pub fn slim_for_resource(object: DynamicObject, resource: &ApiResource) -> DynamicObject {
+    slim_with_payload(
+        object,
+        crate::data::is_keyed(&resource.group, &resource.kind),
+    )
+}
+
+pub(crate) fn slim_with_payload(
+    mut object: DynamicObject,
+    strip_large_payload: bool,
+) -> DynamicObject {
     object.metadata.managed_fields = None;
 
     if let Some(annotations) = object.metadata.annotations.as_mut() {
@@ -186,7 +289,58 @@ pub fn slim(mut object: DynamicObject) -> DynamicObject {
         }
     }
 
+    if strip_large_payload {
+        let secret_type = object.data.get("type").and_then(Value::as_str);
+        // Detail overview inspects TLS certificates and dockerconfigjson
+        // registries directly from the store copy.
+        if !matches!(
+            secret_type,
+            Some("kubernetes.io/tls" | "kubernetes.io/dockerconfigjson")
+        ) {
+            let helm_release = secret_type == Some("helm.sh/release.v1");
+            for field in ["data", "binaryData"] {
+                let Some(map) = object.data.get_mut(field).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                for (key, value) in map.iter_mut() {
+                    let Some(raw) = value.as_str() else {
+                        continue;
+                    };
+                    let should_slim = (helm_release && field == "data" && key == "release")
+                        || raw.len() > SLIM_DATA_THRESHOLD;
+                    if should_slim {
+                        let digest = sha256(raw.as_bytes());
+                        let mut hex = String::with_capacity(digest.len() * 2);
+                        for byte in digest {
+                            let _ = write!(&mut hex, "{byte:02x}");
+                        }
+                        *value = serde_json::json!({ SLIM_SENTINEL_KEY: hex });
+                    }
+                }
+            }
+        }
+    }
+
     object
+}
+
+/// Whether [`slim`] or [`slim_for_resource`] replaced any `data` / `binaryData`
+/// entry with a digest sentinel, so a detail view must fetch the full object
+/// before decoding or editing entries.
+pub fn is_payload_slimmed(object: &DynamicObject) -> bool {
+    ["data", "binaryData"].into_iter().any(|field| {
+        object
+            .data
+            .get(field)
+            .and_then(Value::as_object)
+            .is_some_and(|map| {
+                map.values().any(|value| {
+                    value
+                        .as_object()
+                        .is_some_and(|sentinel| sentinel.contains_key(SLIM_SENTINEL_KEY))
+                })
+            })
+    })
 }
 
 #[cfg(test)]
@@ -295,5 +449,85 @@ mod tests {
         )]));
 
         assert!(slim(object).metadata.annotations.is_none());
+    }
+
+    #[test]
+    fn slim_replaces_oversized_and_helm_secret_payloads_with_digests() {
+        let secret_resource = ApiResource::from_gvk_with_plural(
+            &kube::core::GroupVersionKind::gvk("", "v1", "Secret"),
+            "secrets",
+        );
+        let config_map_resource = ApiResource::from_gvk_with_plural(
+            &kube::core::GroupVersionKind::gvk("", "v1", "ConfigMap"),
+            "configmaps",
+        );
+
+        let mut helm_a = DynamicObject::new("sh.helm.release.v1.app.v1", &secret_resource).data(
+            serde_json::json!({
+                "type": "helm.sh/release.v1",
+                "data": { "release": "small-helm-payload" }
+            }),
+        );
+        helm_a.types = None;
+        let slimmed_helm_a = slim_for_resource(helm_a, &secret_resource);
+        assert!(is_payload_slimmed(&slimmed_helm_a));
+        assert_eq!(
+            slimmed_helm_a.data["data"].as_object().unwrap().len(),
+            1,
+            "key count stays intact for table columns"
+        );
+
+        let helm_b = DynamicObject::new("sh.helm.release.v1.app.v1", &secret_resource).data(
+            serde_json::json!({
+                "type": "helm.sh/release.v1",
+                "data": { "release": "updated-helm-payload" }
+            }),
+        );
+        let slimmed_helm_b = slim_for_resource(helm_b, &secret_resource);
+        assert_ne!(
+            slimmed_helm_a.data.get("data"),
+            slimmed_helm_b.data.get("data"),
+            "digest sentinel changes when payload changes"
+        );
+
+        let big = "a".repeat(SLIM_DATA_THRESHOLD + 1);
+        let mut config_map =
+            DynamicObject::new("large", &config_map_resource).data(serde_json::json!({
+                "data": { "small": "ok", "huge": big },
+                "binaryData": { "blob": "x".repeat(SLIM_DATA_THRESHOLD + 1) }
+            }));
+        config_map.types = None;
+        let slimmed_cm = slim_for_resource(config_map, &config_map_resource);
+        assert!(is_payload_slimmed(&slimmed_cm));
+        assert_eq!(slimmed_cm.data["data"]["small"], "ok");
+        assert!(slimmed_cm.data["data"]["huge"].is_object());
+        assert!(slimmed_cm.data["binaryData"]["blob"].is_object());
+
+        let small_cm = DynamicObject::new("small", &config_map_resource).data(serde_json::json!({
+            "data": { "config.yaml": "hello: world" }
+        }));
+        let slimmed_small = slim_for_resource(small_cm, &config_map_resource);
+        assert!(!is_payload_slimmed(&slimmed_small));
+        assert_eq!(slimmed_small.data["data"]["config.yaml"], "hello: world");
+
+        let tls_secret = DynamicObject::new("tls", &secret_resource).data(serde_json::json!({
+            "type": "kubernetes.io/tls",
+            "data": { "tls.crt": "c".repeat(SLIM_DATA_THRESHOLD + 10) }
+        }));
+        let slimmed_tls = slim_for_resource(tls_secret, &secret_resource);
+        assert!(
+            !is_payload_slimmed(&slimmed_tls),
+            "TLS Secrets remain inline for Overview inspection"
+        );
+    }
+
+    #[test]
+    fn sha256_matches_standard_vector() {
+        let digest = sha256(b"abc");
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

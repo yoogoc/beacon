@@ -198,6 +198,7 @@ pub struct ResourceTable {
     store: ResourceStore,
     row_cache: RefCell<HashMap<ObjectRef, RowCache>>,
     pod_owners: crate::owners::ResolvedOwners,
+    owner_retry_after: HashMap<crate::owners::ReplicaSetOwner, std::time::Instant>,
     owner_session: Option<Arc<ClusterSession>>,
     owner_lookup: Option<Task<()>>,
     /// The store in display order. Rebuilt whenever the store or the sort
@@ -308,6 +309,7 @@ impl ResourceTable {
             store: ResourceStore::new(),
             row_cache: RefCell::new(HashMap::new()),
             pod_owners: Default::default(),
+            owner_retry_after: HashMap::new(),
             owner_session: None,
             owner_lookup: None,
             rows: Vec::new(),
@@ -880,6 +882,19 @@ impl ResourceTable {
         std::mem::replace(&mut self.loading, false)
     }
 
+    /// Clears retained objects when leaving the object-table mode.
+    pub(crate) fn clear_objects(&mut self) {
+        self.store = ResourceStore::new();
+        self.row_cache.borrow_mut().clear();
+        self.pod_owners.clear();
+        self.owner_retry_after.clear();
+        self.owner_lookup = None;
+        self.rows.clear();
+        self.checked.clear();
+        self.loading = false;
+        self.loading_scopes.clear();
+    }
+
     pub(crate) fn expect_scopes(&mut self, scopes: &[Option<String>]) {
         self.loading_scopes = scopes.iter().cloned().collect();
         self.loading = !self.loading_scopes.is_empty();
@@ -925,7 +940,7 @@ impl ResourceTable {
                 Delta::Loading(true) => {
                     self.loading_scopes.insert(scope.clone());
                 }
-                Delta::Loading(false) | Delta::Reset(_) => {
+                Delta::Loading(false) | Delta::Reset(_) | Delta::Error(_) => {
                     self.loading_scopes.remove(&scope);
                 }
                 _ => {}
@@ -1175,6 +1190,7 @@ impl ResourceTable {
         self.store = ResourceStore::new();
         self.row_cache.borrow_mut().clear();
         self.pod_owners.clear();
+        self.owner_retry_after.clear();
         self.owner_lookup = None;
         self.rows.clear();
         self.checked.clear();
@@ -1515,8 +1531,13 @@ impl ResourceTable {
             .iter()
             .flat_map(|(_, pod)| owners::replica_set_targets(pod))
             .collect();
+        let now = std::time::Instant::now();
         self.pod_owners.retain(|key, _| targets.contains(key));
-        targets.retain(|key| !self.pod_owners.contains_key(key));
+        self.owner_retry_after
+            .retain(|key, until| targets.contains(key) && *until > now);
+        targets.retain(|key| {
+            !self.pod_owners.contains_key(key) && !self.owner_retry_after.contains_key(key)
+        });
         if targets.is_empty() {
             return;
         }
@@ -1528,12 +1549,19 @@ impl ResourceTable {
             let _ = this.update(cx, |state, cx| {
                 let table = state.delegate_mut();
                 table.owner_lookup = None;
-                if let Ok(resolved) = result {
-                    table.pod_owners.extend(resolved);
-                    // Another Pod batch may have arrived while the GETs were in flight.
+                if let Ok(resolution) = result {
+                    let retry_at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                    for failed in resolution.failed {
+                        table.owner_retry_after.insert(failed, retry_at);
+                    }
+                    let changed = !resolution.resolved.is_empty();
+                    table.pod_owners.extend(resolution.resolved);
+                    // Another Pod batch may have arrived while the lookups were in flight.
                     table.resolve_pod_owners(cx);
-                    table.reindex();
-                    cx.notify();
+                    if changed {
+                        table.reindex();
+                        cx.notify();
+                    }
                 }
             });
         }));
