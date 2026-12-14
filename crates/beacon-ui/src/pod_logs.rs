@@ -834,4 +834,130 @@ mod tests {
         assert!(display.update(&logs, "ready").reset);
         assert_eq!(display.text(), "ready again");
     }
+
+    #[test]
+    #[ignore = "performance benchmark; run with --ignored --nocapture"]
+    fn bench_50k_structured_logs_ingest_and_search() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let make_line = |i: usize| -> String {
+            let level = match i % 20 {
+                0 => "error",
+                1..=3 => "warn",
+                _ => "info",
+            };
+            let status = if i.is_multiple_of(20) { 503 } else { 200 };
+            let service = match i % 4 {
+                0 => "checkout",
+                1 => "payments",
+                2 => "inventory",
+                _ => "gateway",
+            };
+            let msg = if i.is_multiple_of(40) {
+                "upstream timeout waiting for response"
+            } else if i % 40 == 20 {
+                "connection reset by peer"
+            } else {
+                "request completed successfully"
+            };
+            match i % 10 {
+                0..=4 => format!(
+                    "2026-04-08T12:00:{:02}.{:03}Z {{\"level\":\"{level}\",\"service\":\"{service}\",\"http\":{{\"status\":{status},\"latency_ms\":{}}},\"req_id\":\"req-{i:06}\",\"msg\":\"{msg}\"}}",
+                    (i / 1000) % 60,
+                    i % 1000,
+                    (i % 250) + 5
+                ),
+                5..=7 => format!(
+                    "2026-04-08T12:00:{:02}.{:03}Z level={level} service={service} status={status} req_id=req-{i:06} msg=\"{msg}\"",
+                    (i / 1000) % 60,
+                    i % 1000
+                ),
+                _ => format!(
+                    "2026-04-08T12:00:{:02}.{:03}Z [{level}] {service}: {msg} (status={status} req-{i:06})",
+                    (i / 1000) % 60,
+                    i % 1000
+                ),
+            }
+        };
+
+        let initial_lines: Vec<String> = (0..50_000).map(make_line).collect();
+        let append_lines: Vec<String> = (50_000..52_000).map(make_line).collect();
+
+        let mut logs = LogBuffer::new();
+        let t0 = Instant::now();
+        logs.extend(initial_lines);
+        let buffer_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(logs.len(), 50_000);
+
+        let mut display = Display::default();
+        let empty = Filter::default();
+        let t1 = Instant::now();
+        let init_change = display.update_with(&logs, &empty);
+        let initial_parse_ms = t1.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(display.rows.len(), 50_000);
+        assert_eq!(init_change.added, 50_000);
+
+        let t2 = Instant::now();
+        logs.extend(append_lines);
+        let inc_change = display.update_with(&logs, &empty);
+        let incremental_2k_ms = t2.elapsed().as_secs_f64() * 1_000.0;
+        assert!(!inc_change.reset);
+        assert_eq!(inc_change.removed, 2_000);
+        assert_eq!(inc_change.added, 2_000);
+
+        let level_query_filter = Filter {
+            query: "timeout".into(),
+            levels: BTreeSet::from(["Error".into()]),
+            ..Default::default()
+        };
+        let t3 = Instant::now();
+        display.update_with(&logs, &level_query_filter);
+        let level_query_ms = t3.elapsed().as_secs_f64() * 1_000.0;
+        let level_query_hits = display.rows.len();
+        assert!(level_query_hits > 0);
+
+        let predicate_filter = Filter {
+            predicates: BTreeMap::from([
+                ("service".into(), "checkout".into()),
+                ("http.status".into(), "503".into()),
+            ]),
+            ..Default::default()
+        };
+        let t4 = Instant::now();
+        display.update_with(&logs, &predicate_filter);
+        let predicate_ms = t4.elapsed().as_secs_f64() * 1_000.0;
+        let predicate_hits = display.rows.len();
+        assert!(predicate_hits > 0);
+
+        let regex_filter = Filter {
+            query: "timeout|connection reset|status=50[0-9]".into(),
+            regex: true,
+            ..Default::default()
+        };
+        let t5 = Instant::now();
+        display.update_with(&logs, &regex_filter);
+        let regex_ms = t5.elapsed().as_secs_f64() * 1_000.0;
+        let regex_hits = display.rows.len();
+        assert!(regex_hits > 0);
+
+        let compact_filter = Filter {
+            compact: true,
+            ..Default::default()
+        };
+        let t6 = Instant::now();
+        display.update_with(&logs, &compact_filter);
+        let compact_ms = t6.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(display.rows.len(), 50_000);
+
+        black_box((level_query_hits, predicate_hits, regex_hits));
+        println!(
+            "[beacon-ui::pod_logs] lines=50000 buffer_extend={buffer_ms:.2}ms \
+             initial_parse={initial_parse_ms:.2}ms incremental_2k_with_evict={incremental_2k_ms:.2}ms \
+             level_plus_ascii_query={level_query_ms:.2}ms (hits={level_query_hits}) \
+             predicate_filter={predicate_ms:.2}ms (hits={predicate_hits}) \
+             regex_search={regex_ms:.2}ms (hits={regex_hits}) \
+             compact_50k={compact_ms:.2}ms",
+        );
+    }
 }

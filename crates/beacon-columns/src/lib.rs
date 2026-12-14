@@ -736,4 +736,104 @@ mod tests {
         assert!(owner.resolve(&cell).is_missing());
         assert!(ip.resolve(&cell).is_missing());
     }
+
+    #[test]
+    #[ignore = "performance benchmark; run with --ignored --nocapture"]
+    fn bench_pod_columns_and_snapshot_scale() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let columns = ColumnSet::for_kind("", "Pod", true);
+        let now = now();
+        let make_pods = |count: usize| -> Vec<(ObjectMeta, Value)> {
+            (0..count)
+                .map(|i| {
+                    let mut meta = ObjectMeta {
+                        name: Some(format!("pod-{i:05}")),
+                        namespace: Some(format!("ns-{:02}", i % 25)),
+                        creation_timestamp: Some(Time("2026-04-06T12:00:00Z".parse().unwrap())),
+                        ..Default::default()
+                    };
+                    if i.is_multiple_of(37) {
+                        meta.deletion_timestamp =
+                            Some(Time("2026-04-08T11:59:00Z".parse().unwrap()));
+                    }
+                    let state = match i % 10 {
+                        0 => json!({ "waiting": { "reason": "CrashLoopBackOff" } }),
+                        1 => json!({ "terminated": { "exitCode": 0, "reason": "Completed" } }),
+                        _ => json!({ "running": { "startedAt": "2026-04-06T12:00:10Z" } }),
+                    };
+                    let data = json!({
+                        "spec": {
+                            "nodeName": format!("node-{:02}", i % 50),
+                            "containers": [
+                                { "name": "app" },
+                                { "name": "sidecar" }
+                            ]
+                        },
+                        "status": {
+                            "phase": if i % 10 == 1 { "Succeeded" } else { "Running" },
+                            "podIP": format!("10.244.{}.{}", (i / 250) % 255, i % 250 + 1),
+                            "conditions": [
+                                { "type": "Ready", "status": if i.is_multiple_of(10) { "False" } else { "True" } }
+                            ],
+                            "containerStatuses": [
+                                {
+                                    "name": "app",
+                                    "ready": i % 10 >= 2,
+                                    "restartCount": (i % 15) as i64,
+                                    "state": state,
+                                    "lastState": { "terminated": { "finishedAt": "2026-04-08T10:00:00Z" } }
+                                },
+                                {
+                                    "name": "sidecar",
+                                    "ready": true,
+                                    "restartCount": 0,
+                                    "state": { "running": {} }
+                                }
+                            ]
+                        }
+                    });
+                    (meta, data)
+                })
+                .collect()
+        };
+
+        for count in [5_000usize, 10_000usize] {
+            let pods = make_pods(count);
+
+            let t0 = Instant::now();
+            let mut snap_checksum = 0usize;
+            for (meta, data) in &pods {
+                let snap = pod::snapshot(meta, data);
+                snap_checksum += snap.status.len() + snap.ready.len();
+            }
+            let snapshot_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+
+            let t1 = Instant::now();
+            let mut cell_checksum = 0usize;
+            for (i, (meta, data)) in pods.iter().enumerate() {
+                let cell = Cell {
+                    metadata: meta,
+                    data,
+                    now,
+                    usage: Some(Usage {
+                        cpu_millis: (i % 2000) as i64,
+                        memory_bytes: ((i % 1024 + 64) as i64) * 1024 * 1024,
+                    }),
+                };
+                for column in &columns.columns {
+                    cell_checksum += column.resolve(&cell).display().len();
+                }
+            }
+            let resolve_ms = t1.elapsed().as_secs_f64() * 1_000.0;
+
+            black_box((snap_checksum, cell_checksum));
+            println!(
+                "[beacon-columns] pods={count} cols={} snapshot_all={snapshot_ms:.2}ms \
+                 resolve_all_cells={resolve_ms:.2}ms",
+                columns.columns.len(),
+            );
+        }
+    }
 }

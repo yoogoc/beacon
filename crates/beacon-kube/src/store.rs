@@ -530,4 +530,173 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    #[ignore = "performance benchmark; run with --ignored --nocapture"]
+    fn bench_store_scale_and_payload_slimming() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let pod_resource = crate::resources::pod();
+        let make_pods = |count: usize, rv_offset: usize| -> Vec<DynamicObject> {
+            let last_applied = "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"spec\":{\"containers\":[{\"name\":\"app\",\"image\":\"ghcr.io/example/app:1.2.3\"},{\"name\":\"sidecar\",\"image\":\"envoyproxy/envoy:v1.31\"}]}}";
+            (0..count)
+                .map(|i| {
+                    let ns = format!("ns-{:02}", i % 25);
+                    let mut object = DynamicObject::new(&format!("pod-{i:05}"), &pod_resource)
+                        .within(&ns)
+                        .data(serde_json::json!({
+                            "spec": {
+                                "nodeName": format!("node-{:02}", i % 50),
+                                "containers": [
+                                    { "name": "app", "image": "ghcr.io/example/app:1.2.3" },
+                                    { "name": "sidecar", "image": "envoyproxy/envoy:v1.31" }
+                                ]
+                            },
+                            "status": {
+                                "phase": if i.is_multiple_of(20) { "Pending" } else { "Running" },
+                                "podIP": format!("10.244.{}.{}", (i / 250) % 255, i % 250 + 1),
+                                "containerStatuses": [
+                                    { "name": "app", "ready": true, "restartCount": (i % 7) as i64, "state": { "running": {} } },
+                                    { "name": "sidecar", "ready": true, "restartCount": 0, "state": { "running": {} } }
+                                ]
+                            }
+                        }));
+                    object.metadata.uid = Some(format!("uid-pod-{i:05}"));
+                    object.metadata.resource_version = Some((10_000 + i + rv_offset).to_string());
+                    object.metadata.managed_fields = Some(vec![
+                        ManagedFieldsEntry::default(),
+                        ManagedFieldsEntry::default(),
+                    ]);
+                    object.metadata.labels = Some(BTreeMap::from([
+                        ("app".into(), format!("svc-{:02}", i % 12)),
+                        ("env".into(), if i.is_multiple_of(3) { "staging" } else { "prod" }.into()),
+                    ]));
+                    object.metadata.annotations = Some(BTreeMap::from([
+                        (
+                            "kubectl.kubernetes.io/last-applied-configuration".into(),
+                            last_applied.into(),
+                        ),
+                        ("prometheus.io/scrape".into(), "true".into()),
+                    ]));
+                    object
+                })
+                .collect()
+        };
+
+        for count in [5_000usize, 10_000usize] {
+            let raw_pods = make_pods(count, 0);
+            let raw_bytes: usize = raw_pods
+                .iter()
+                .map(|o| serde_json::to_vec(o).unwrap().len())
+                .sum();
+
+            let t0 = Instant::now();
+            let slimmed: Vec<Arc<DynamicObject>> = raw_pods
+                .into_iter()
+                .map(|o| Arc::new(slim_for_resource(o, &pod_resource)))
+                .collect();
+            let slim_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+            let slim_bytes: usize = slimmed
+                .iter()
+                .map(|o| serde_json::to_vec(o.as_ref()).unwrap().len())
+                .sum();
+
+            let mut store = ResourceStore::new();
+            let t1 = Instant::now();
+            assert!(store.apply(Delta::Reset(slimmed.clone())));
+            let reset_ms = t1.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(store.len(), count);
+
+            let unchanged_batch: Vec<Delta> = slimmed
+                .iter()
+                .take(1_000)
+                .cloned()
+                .map(Delta::Upsert)
+                .collect();
+            let t2 = Instant::now();
+            let changed_noop = store.apply_batch(unchanged_batch);
+            let noop_ms = t2.elapsed().as_secs_f64() * 1_000.0;
+            assert!(!changed_noop);
+
+            let updated_batch: Vec<Delta> = make_pods(1_000, 100_000)
+                .into_iter()
+                .map(|o| Delta::Upsert(Arc::new(slim_for_resource(o, &pod_resource))))
+                .collect();
+            let t3 = Instant::now();
+            let changed_upsert = store.apply_batch(updated_batch);
+            let upsert_ms = t3.elapsed().as_secs_f64() * 1_000.0;
+            assert!(changed_upsert);
+
+            black_box(store.revision());
+            let saved_pct = 100.0 * (1.0 - slim_bytes as f64 / raw_bytes as f64);
+            println!(
+                "[beacon-kube::store] pods={count} slim={slim_ms:.2}ms reset={reset_ms:.2}ms \
+                 upsert_1k_changed={upsert_ms:.2}ms upsert_1k_noop={noop_ms:.2}ms \
+                 json_before={:.2}MiB json_after={:.2}MiB saved={saved_pct:.1}%",
+                raw_bytes as f64 / (1024.0 * 1024.0),
+                slim_bytes as f64 / (1024.0 * 1024.0),
+            );
+        }
+
+        // 1,000 oversized Secret / ConfigMap objects: 500 Helm releases (256 KiB) + 500 ConfigMaps (128 KiB).
+        let secret_resource = ApiResource::from_gvk_with_plural(
+            &kube::core::GroupVersionKind::gvk("", "v1", "Secret"),
+            "secrets",
+        );
+        let config_map_resource = ApiResource::from_gvk_with_plural(
+            &kube::core::GroupVersionKind::gvk("", "v1", "ConfigMap"),
+            "configmaps",
+        );
+        let helm_blob = "H4sIAAAAAAAA/".repeat(256 * 1024 / 13);
+        let cm_blob = "key=value\n".repeat(128 * 1024 / 10);
+        let mut keyed_objects: Vec<(DynamicObject, &ApiResource)> = Vec::with_capacity(1_000);
+        for i in 0..500 {
+            let mut secret = DynamicObject::new(
+                &format!("sh.helm.release.v1.svc-{i:03}.v12"),
+                &secret_resource,
+            )
+            .within(&format!("ns-{:02}", i % 10))
+            .data(serde_json::json!({
+                "type": "helm.sh/release.v1",
+                "data": { "release": format!("{helm_blob}{i}") }
+            }));
+            secret.types = None;
+            keyed_objects.push((secret, &secret_resource));
+        }
+        for i in 0..500 {
+            let mut cm = DynamicObject::new(&format!("bundle-{i:03}"), &config_map_resource)
+                .within(&format!("ns-{:02}", i % 10))
+                .data(serde_json::json!({
+                    "data": {
+                        "small.yaml": "mode: prod\n",
+                        "large.bundle": format!("{cm_blob}{i}")
+                    }
+                }));
+            cm.types = None;
+            keyed_objects.push((cm, &config_map_resource));
+        }
+        let keyed_before: usize = keyed_objects
+            .iter()
+            .map(|(o, _)| serde_json::to_vec(o).unwrap().len())
+            .sum();
+        let t_slim = Instant::now();
+        let slimmed_keyed: Vec<DynamicObject> = keyed_objects
+            .into_iter()
+            .map(|(o, resource)| slim_for_resource(o, resource))
+            .collect();
+        let keyed_slim_ms = t_slim.elapsed().as_secs_f64() * 1_000.0;
+        assert!(slimmed_keyed.iter().all(is_payload_slimmed));
+        let keyed_after: usize = slimmed_keyed
+            .iter()
+            .map(|o| serde_json::to_vec(o).unwrap().len())
+            .sum();
+        let keyed_saved_pct = 100.0 * (1.0 - keyed_after as f64 / keyed_before as f64);
+        println!(
+            "[beacon-kube::store] keyed=1000 (500 Helm 256KiB + 500 ConfigMap 128KiB) \
+             slim={keyed_slim_ms:.2}ms json_before={:.2}MiB json_after={:.2}MiB saved={keyed_saved_pct:.2}%",
+            keyed_before as f64 / (1024.0 * 1024.0),
+            keyed_after as f64 / (1024.0 * 1024.0),
+        );
+    }
 }

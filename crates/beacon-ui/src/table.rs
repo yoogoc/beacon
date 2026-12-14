@@ -3354,4 +3354,136 @@ mod tests {
             Some("ns-00")
         );
     }
+
+    #[test]
+    #[ignore = "performance benchmark; run with --ignored --nocapture"]
+    fn bench_resource_table_10k_pods() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let make_pods = |n: usize, total: usize, rv_offset: usize| -> Vec<Arc<DynamicObject>> {
+            (0..n)
+                .map(|i| {
+                    let ns = format!("ns-{:02}", i % 25);
+                    let restarts = (total - i) as i64;
+                    let phase = match i % 20 {
+                        0 => "Pending",
+                        1 => "Failed",
+                        _ => "Running",
+                    };
+                    let mut object = DynamicObject::new(&format!("pod-{i:05}"), &resources::pod())
+                        .within(&ns)
+                        .data(serde_json::json!({
+                            "spec": {
+                                "nodeName": format!("node-{:02}", i % 50),
+                                "containers": [
+                                    { "name": "app" },
+                                    { "name": "sidecar" }
+                                ]
+                            },
+                            "status": {
+                                "phase": phase,
+                                "podIP": format!("10.244.{}.{}", (i / 250) % 255, i % 250 + 1),
+                                "containerStatuses": [
+                                    {
+                                        "name": "app",
+                                        "ready": phase == "Running",
+                                        "restartCount": restarts,
+                                        "state": { "running": {} }
+                                    },
+                                    {
+                                        "name": "sidecar",
+                                        "ready": true,
+                                        "restartCount": 0,
+                                        "state": { "running": {} }
+                                    }
+                                ]
+                            }
+                        }));
+                    object.metadata.uid = Some(format!("uid-{i:05}"));
+                    object.metadata.resource_version = Some((1_000 + i + rv_offset).to_string());
+                    object.metadata.labels = Some(BTreeMap::from([
+                        (
+                            "app".into(),
+                            if i.is_multiple_of(4) { "web" } else { "worker" }.into(),
+                        ),
+                        (
+                            "env".into(),
+                            if i.is_multiple_of(2) {
+                                "prod"
+                            } else {
+                                "staging"
+                            }
+                            .into(),
+                        ),
+                    ]));
+                    Arc::new(object)
+                })
+                .collect()
+        };
+
+        for count in [5_000usize, 10_000usize] {
+            let pods = make_pods(count, count, 0);
+            let mut table = ResourceTable::new(ColumnSet::for_kind("", "Pod", true));
+
+            let t0 = Instant::now();
+            table.apply(vec![Delta::Reset(pods)]);
+            let reset_ms = t0.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(table.len(), count);
+
+            let updates: Vec<Delta> = make_pods(200, count, 50_000)
+                .into_iter()
+                .map(Delta::Upsert)
+                .collect();
+            let t1 = Instant::now();
+            table.apply(updates);
+            let batch_200_ms = t1.elapsed().as_secs_f64() * 1_000.0;
+
+            let restarts_col = table
+                .columns
+                .columns
+                .iter()
+                .position(|c| c.header == "Restarts")
+                .expect("Restarts column");
+
+            let t2 = Instant::now();
+            table.sort_by(restarts_col, ColumnSort::Ascending);
+            let sort_cold_ms = t2.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(
+                table.rows.first().unwrap().name,
+                format!("pod-{:05}", count - 1)
+            );
+
+            let t3 = Instant::now();
+            table.sort_by(restarts_col, ColumnSort::Descending);
+            let sort_warm_ms = t3.elapsed().as_secs_f64() * 1_000.0;
+            assert_eq!(table.rows.first().unwrap().name, "pod-00000");
+
+            table.sort_by(restarts_col, ColumnSort::Default);
+
+            let queries = ["p", "po", "pod", "pod-0", "pod-04", "pod-04990"];
+            let t4 = Instant::now();
+            for query in queries {
+                table.set_filter(query);
+            }
+            let fuzzy_total_ms = t4.elapsed().as_secs_f64() * 1_000.0;
+            let fuzzy_avg_ms = fuzzy_total_ms / queries.len() as f64;
+            assert_eq!(table.rows.first().unwrap().name, "pod-04990");
+            table.set_filter("");
+
+            let t5 = Instant::now();
+            table.set_label_filter("app=web,env=prod").unwrap();
+            table.set_field_filter(Field::PodStatus, Some("Running".into()));
+            let facet_ms = t5.elapsed().as_secs_f64() * 1_000.0;
+            assert!(!table.is_empty() && table.len() < count);
+            black_box(table.len());
+
+            println!(
+                "[beacon-ui::table] pods={count} reset={reset_ms:.2}ms \
+                 batch_200_upserts={batch_200_ms:.2}ms sort_restarts_cold={sort_cold_ms:.2}ms \
+                 sort_restarts_warm={sort_warm_ms:.2}ms fuzzy_avg={fuzzy_avg_ms:.2}ms \
+                 label_and_status_filter={facet_ms:.2}ms",
+            );
+        }
+    }
 }
