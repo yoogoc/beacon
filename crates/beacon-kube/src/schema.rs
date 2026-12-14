@@ -10,7 +10,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct Schema {
     pub root: Value,
-    pub definitions: Map<String, Value>,
+    pub definitions: Arc<Map<String, Value>>,
     pub source: String,
     pub version: String,
 }
@@ -27,6 +27,14 @@ pub struct Field {
 }
 
 pub async fn load(session: &ClusterSession, resource: &ApiResource) -> Result<Arc<Schema>, String> {
+    load_with_reload(session, resource, false).await
+}
+
+pub(crate) async fn load_with_reload(
+    session: &ClusterSession,
+    resource: &ApiResource,
+    reload: bool,
+) -> Result<Arc<Schema>, String> {
     let client = session.client();
     let group_path = if resource.group.is_empty() {
         format!("api/{}", resource.version)
@@ -34,36 +42,33 @@ pub async fn load(session: &ClusterSession, resource: &ApiResource) -> Result<Ar
         format!("apis/{}/{}", resource.group, resource.version)
     };
     let mut failures = Vec::new();
-    match get(client, "/openapi/v3").await {
-        Ok(index) => {
-            let uri = index
-                .get("paths")
-                .and_then(|paths| paths.get(&group_path))
-                .and_then(|entry| entry["serverRelativeURL"].as_str());
-            if let Some(uri) =
-                uri.filter(|uri| uri.starts_with("/openapi/v3/") && !uri.starts_with("//"))
-            {
-                match get(client, uri).await {
-                    Ok(document) => {
-                        if let Some(schema) = from_openapi(
-                            &document,
-                            resource,
-                            "Server OpenAPI v3",
-                            session.version(),
-                        ) {
-                            return Ok(Arc::new(schema));
-                        }
-                    }
-                    Err(error) => failures.push(error),
-                }
-            } else {
-                failures.push(format!("OpenAPI v3 has no schema for {group_path}"));
+    match load_v3_group_definitions(session, &group_path, reload).await {
+        Ok(Some(definitions)) => {
+            if let Some(schema) = from_definitions(
+                definitions,
+                resource,
+                "Server OpenAPI v3",
+                session.version(),
+            ) {
+                return Ok(Arc::new(schema));
             }
         }
+        Ok(None) => failures.push(format!("OpenAPI v3 has no schema for {group_path}")),
         Err(error) => failures.push(error),
     }
+
+    // For CRDs (non-core API groups), fetch the single lightweight CRD object
+    // before falling back to downloading the monolithic cluster /openapi/v2.
+    if !resource.group.is_empty() {
+        match load_crd_schema(session, resource).await {
+            Ok(Some(schema)) => return Ok(schema),
+            Ok(None) => {}
+            Err(error) => failures.push(error),
+        }
+    }
+
     // Older API servers publish a single v2 document. Its definitions remain
-    // useful for completion/type checks; CRD-only features use the CRD below.
+    // useful for completion/type checks.
     match get(client, "/openapi/v2").await {
         Ok(document) => {
             if let Some(schema) =
@@ -74,58 +79,7 @@ pub async fn load(session: &ClusterSession, resource: &ApiResource) -> Result<Ar
         }
         Err(error) => failures.push(error),
     }
-    if !resource.group.is_empty() {
-        let crd_resource = ApiResource::from_gvk_with_plural(
-            &GroupVersionKind::gvk("apiextensions.k8s.io", "v1", "CustomResourceDefinition"),
-            "customresourcedefinitions",
-        );
-        let api: Api<DynamicObject> = Api::all_with(client.clone(), &crd_resource);
-        match api
-            .get(&format!("{}.{}", resource.plural, resource.group))
-            .await
-        {
-            Ok(crd) => {
-                if let Some(root) = crd
-                    .data
-                    .pointer("/spec/versions")
-                    .and_then(Value::as_array)
-                    .and_then(|versions| {
-                        versions
-                            .iter()
-                            .find(|version| version["name"] == resource.version)
-                    })
-                    .and_then(|version| version.pointer("/schema/openAPIV3Schema"))
-                {
-                    let mut root = root.clone();
-                    if root.get("properties").is_none() {
-                        root["properties"] = json!({});
-                    }
-                    let props = root["properties"]
-                        .as_object_mut()
-                        .ok_or("CRD schema has no object properties.")?;
-                    // These universally present resource fields are validated by
-                    // the API server, and omitted from many CRD spec schemas.
-                    props
-                        .entry("apiVersion")
-                        .or_insert(json!({"type":"string"}));
-                    props.entry("kind").or_insert(json!({"type":"string"}));
-                    props.entry("metadata").or_insert(
-                        json!({"type":"object","x-kubernetes-preserve-unknown-fields":true}),
-                    );
-                    return Ok(Arc::new(Schema {
-                        root,
-                        definitions: Map::new(),
-                        source: format!(
-                            "CRD {}.{} / {}",
-                            resource.plural, resource.group, resource.version
-                        ),
-                        version: session.version().into(),
-                    }));
-                }
-            }
-            Err(error) => failures.push(crate::Error::Api(error).user_message()),
-        }
-    }
+
     Err(format!(
         "Schema unavailable for {} {} on {}. {}",
         resource.kind,
@@ -133,6 +87,97 @@ pub async fn load(session: &ClusterSession, resource: &ApiResource) -> Result<Ar
         session.version(),
         failures.join(" · ")
     ))
+}
+
+async fn load_v3_group_definitions(
+    session: &ClusterSession,
+    group_path: &str,
+    reload: bool,
+) -> Result<Option<Arc<Map<String, Value>>>, String> {
+    if !reload && let Some(cached) = session.cached_openapi_v3_group(group_path) {
+        return Ok(Some(cached));
+    }
+    let index = match session.cached_openapi_v3_index(reload) {
+        Some(cached) => cached,
+        None => {
+            let fetched = Arc::new(get(session.client(), "/openapi/v3").await?);
+            session.cache_openapi_v3_index(fetched.clone());
+            fetched
+        }
+    };
+    let uri = index
+        .get("paths")
+        .and_then(|paths| paths.get(group_path))
+        .and_then(|entry| entry["serverRelativeURL"].as_str())
+        .filter(|uri| uri.starts_with("/openapi/v3/") && !uri.starts_with("//"));
+    let Some(uri) = uri else {
+        return Ok(None);
+    };
+    let document = get(session.client(), uri).await?;
+    let Some(definitions) = document
+        .pointer("/components/schemas")
+        .or_else(|| document.get("definitions"))
+        .and_then(Value::as_object)
+        .cloned()
+        .map(Arc::new)
+    else {
+        return Ok(None);
+    };
+    session.cache_openapi_v3_group(group_path.to_owned(), definitions.clone());
+    Ok(Some(definitions))
+}
+
+async fn load_crd_schema(
+    session: &ClusterSession,
+    resource: &ApiResource,
+) -> Result<Option<Arc<Schema>>, String> {
+    let crd_resource = ApiResource::from_gvk_with_plural(
+        &GroupVersionKind::gvk("apiextensions.k8s.io", "v1", "CustomResourceDefinition"),
+        "customresourcedefinitions",
+    );
+    let api: Api<DynamicObject> = Api::all_with(session.client().clone(), &crd_resource);
+    let crd = api
+        .get(&format!("{}.{}", resource.plural, resource.group))
+        .await
+        .map_err(|error| crate::Error::Api(error).user_message())?;
+    let Some(root) = crd
+        .data
+        .pointer("/spec/versions")
+        .and_then(Value::as_array)
+        .and_then(|versions| {
+            versions
+                .iter()
+                .find(|version| version["name"] == resource.version)
+        })
+        .and_then(|version| version.pointer("/schema/openAPIV3Schema"))
+    else {
+        return Ok(None);
+    };
+    let mut root = root.clone();
+    if root.get("properties").is_none() {
+        root["properties"] = json!({});
+    }
+    let props = root["properties"]
+        .as_object_mut()
+        .ok_or("CRD schema has no object properties.")?;
+    // These universally present resource fields are validated by
+    // the API server, and omitted from many CRD spec schemas.
+    props
+        .entry("apiVersion")
+        .or_insert(json!({"type":"string"}));
+    props.entry("kind").or_insert(json!({"type":"string"}));
+    props
+        .entry("metadata")
+        .or_insert(json!({"type":"object","x-kubernetes-preserve-unknown-fields":true}));
+    Ok(Some(Arc::new(Schema {
+        root,
+        definitions: Arc::new(Map::new()),
+        source: format!(
+            "CRD {}.{} / {}",
+            resource.plural, resource.group, resource.version
+        ),
+        version: session.version().into(),
+    })))
 }
 async fn get(client: &kube::Client, uri: &str) -> Result<Value, String> {
     let request = http::Request::builder()
@@ -151,11 +196,22 @@ pub fn from_openapi(
     source: &str,
     version: &str,
 ) -> Option<Schema> {
-    let definitions = document
-        .pointer("/components/schemas")
-        .or_else(|| document.get("definitions"))?
-        .as_object()?
-        .clone();
+    let definitions = Arc::new(
+        document
+            .pointer("/components/schemas")
+            .or_else(|| document.get("definitions"))?
+            .as_object()?
+            .clone(),
+    );
+    from_definitions(definitions, resource, source, version)
+}
+
+fn from_definitions(
+    definitions: Arc<Map<String, Value>>,
+    resource: &ApiResource,
+    source: &str,
+    version: &str,
+) -> Option<Schema> {
     let root = definitions
         .values()
         .find(|schema| {
@@ -485,10 +541,13 @@ mod tests {
                     "customDate":{"type":"string","format":"date-time"},
                     "name":{"type":"string"}
                 }}),
-                definitions: serde_json::from_value(json!({
-                    "io.k8s.apimachinery.pkg.apis.meta.v1.Time":{"type":"string","format":"date-time"},
-                    "io.k8s.apimachinery.pkg.apis.meta.v1.MicroTime":{"type":"string","format":"date-time"}
-                })).unwrap(),
+                definitions: Arc::new(
+                    serde_json::from_value(json!({
+                        "io.k8s.apimachinery.pkg.apis.meta.v1.Time":{"type":"string","format":"date-time"},
+                        "io.k8s.apimachinery.pkg.apis.meta.v1.MicroTime":{"type":"string","format":"date-time"}
+                    }))
+                    .unwrap(),
+                ),
                 source: "Server OpenAPI".into(),
                 version: "v1.33.3".into(),
             };
@@ -516,7 +575,9 @@ mod tests {
                 "second":{"$ref":"#/definitions/Text","x-kubernetes-nullable":true},
                 "strict":{"$ref":"#/components/schemas/Text"}
             }}),
-            definitions: serde_json::from_value(json!({"Text":{"type":"string"}})).unwrap(),
+            definitions: Arc::new(
+                serde_json::from_value(json!({"Text":{"type":"string"}})).unwrap(),
+            ),
             source: "Fixture OpenAPI".into(),
             version: "v1".into(),
         };
@@ -575,7 +636,6 @@ mod tests {
         let crd = json!({"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.io"},"spec":{"versions":[{"name":"v2","schema":{"openAPIV3Schema":{"type":"object","properties":{"newOnly":{"type":"string"}}}}},{"name":"v1","schema":{"openAPIV3Schema":{"type":"object","properties":{"spec":{"type":"object","required":["size"],"properties":{"size":{"type":"integer"}}}}}}}]}});
         let (url, task) = server(vec![
             ("/openapi/v3".into(), json!({"paths":{}})),
-            ("/openapi/v2".into(), json!({"definitions":{}})),
             (
                 "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/widgets.example.io".into(),
                 crd,

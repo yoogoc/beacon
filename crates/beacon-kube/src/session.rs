@@ -70,6 +70,18 @@ impl Health {
     }
 }
 
+type SchemaCache = std::collections::HashMap<
+    kube::core::GroupVersionKind,
+    (std::time::Instant, Arc<crate::schema::Schema>),
+>;
+type OpenApiGroupCache = std::collections::HashMap<
+    String,
+    (
+        std::time::Instant,
+        Arc<serde_json::Map<String, serde_json::Value>>,
+    ),
+>;
+
 pub struct ClusterSession {
     id: ClusterId,
     /// The API server URL, which is what distinguishes two contexts that have
@@ -91,12 +103,9 @@ pub struct ClusterSession {
     discovery: Discovery,
     /// Filled in one kind at a time, as somebody opens them.
     printer_columns: Mutex<PrinterColumns>,
-    schemas: Mutex<
-        std::collections::HashMap<
-            kube::core::GroupVersionKind,
-            (std::time::Instant, Arc<crate::schema::Schema>),
-        >,
-    >,
+    schemas: Mutex<SchemaCache>,
+    openapi_v3_index: Mutex<Option<(std::time::Instant, Arc<serde_json::Value>)>>,
+    openapi_v3_groups: Mutex<OpenApiGroupCache>,
     /// Filled in one namespace at a time, as somebody looks at one.
     access: Mutex<Access>,
     /// Port forwards outlive whatever view started them, so they live here.
@@ -143,6 +152,8 @@ impl ClusterSession {
             discovery: Discovery::from_kinds(kinds),
             printer_columns: Mutex::new(PrinterColumns::default()),
             schemas: Mutex::default(),
+            openapi_v3_index: Mutex::default(),
+            openapi_v3_groups: Mutex::default(),
             access: Mutex::new(Access::default()),
             forwards: Forwards::default(),
             registry,
@@ -269,6 +280,8 @@ impl ClusterSession {
             discovery,
             printer_columns: Mutex::new(PrinterColumns::default()),
             schemas: Mutex::default(),
+            openapi_v3_index: Mutex::default(),
+            openapi_v3_groups: Mutex::default(),
             access: Mutex::new(Access::default()),
             forwards: Forwards::default(),
             registry,
@@ -659,8 +672,21 @@ impl ClusterSession {
     /// Not cached: usage is the one thing here that is only interesting when
     /// it is current. The caller refreshes it on a timer.
     pub async fn metrics(self: Arc<Self>) -> Metrics {
+        self.metrics_for(None).await
+    }
+
+    /// Reads metrics tailored to the active resource table so viewing Pods does
+    /// not also list NodeMetrics (and single-namespace Pod tables query only
+    /// that namespace), and viewing Nodes skips PodMetrics.
+    pub async fn metrics_for(self: Arc<Self>, scope: Option<crate::MetricsScope>) -> Metrics {
         match &self.connection.metrics {
-            crate::connection::MetricsSource::Kubernetes => metrics::fetch(&self.client).await,
+            crate::connection::MetricsSource::Kubernetes => match scope {
+                Some(crate::MetricsScope::Pods(namespace)) => {
+                    metrics::fetch_pods(&self.client, namespace.as_deref()).await
+                }
+                Some(crate::MetricsScope::Nodes) => metrics::fetch_nodes(&self.client).await,
+                None => metrics::fetch(&self.client).await,
+            },
             crate::connection::MetricsSource::Disabled => Metrics::default(),
             crate::connection::MetricsSource::Prometheus(config) => {
                 match metrics::fetch_prometheus(&self.connection.proxy, config).await {
@@ -747,6 +773,52 @@ impl ClusterSession {
         crate::logs::download(self.client.clone(), namespace, pod, options, path).await
     }
 
+    pub(crate) fn cached_openapi_v3_index(&self, reload: bool) -> Option<Arc<serde_json::Value>> {
+        if reload {
+            return None;
+        }
+        let guard = self
+            .openapi_v3_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .filter(|(fetched, _)| fetched.elapsed() < std::time::Duration::from_secs(300))
+            .map(|(_, index)| index.clone())
+    }
+
+    pub(crate) fn cache_openapi_v3_index(&self, index: Arc<serde_json::Value>) {
+        *self
+            .openapi_v3_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), index));
+    }
+
+    pub(crate) fn cached_openapi_v3_group(
+        &self,
+        group_path: &str,
+    ) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
+        let guard = self
+            .openapi_v3_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(group_path)
+            .filter(|(fetched, _)| fetched.elapsed() < std::time::Duration::from_secs(300))
+            .map(|(_, defs)| defs.clone())
+    }
+
+    pub(crate) fn cache_openapi_v3_group(
+        &self,
+        group_path: String,
+        definitions: Arc<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        self.openapi_v3_groups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(group_path, (std::time::Instant::now(), definitions));
+    }
+
     /// The underlying client, for the operations in [`crate::ops`].
     /// Schemas are scoped to this connected server and API version. A short
     /// cache avoids reloading large OpenAPI documents for every object of a kind.
@@ -763,7 +835,7 @@ impl ClusterSession {
         {
             return Ok(schema.clone());
         }
-        let schema = crate::schema::load(self, resource).await?;
+        let schema = crate::schema::load_with_reload(self, resource, reload).await?;
         self.schemas
             .lock()
             .expect("schema cache")

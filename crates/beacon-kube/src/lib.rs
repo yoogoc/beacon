@@ -62,7 +62,7 @@ pub use helm::Release;
 pub use kube::api::{ApiResource, DynamicObject};
 pub use kube::core::GroupVersionKind;
 pub use logs::{LogBuffer, LogEvent, LogOptions};
-pub use metrics::{Metrics, Usage};
+pub use metrics::{Metrics, MetricsScope, Usage};
 pub use ops::{Applied, Conflict, DeleteTarget, Operation};
 
 pub use session::{ClusterSession, Health};

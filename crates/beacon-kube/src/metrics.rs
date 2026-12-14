@@ -104,6 +104,12 @@ impl Metrics {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricsScope {
+    Pods(Option<String>),
+    Nodes,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub metrics: Metrics,
@@ -125,52 +131,43 @@ pub async fn fetch(client: &kube::Client) -> Metrics {
     fetch_report(client).await.metrics
 }
 
+/// Reads only pod usage, optionally scoped to one namespace.
+pub async fn fetch_pods(client: &kube::Client, namespace: Option<&str>) -> Metrics {
+    let mut metrics = Metrics::default();
+    match list_in(client, resource("PodMetrics", "pods"), namespace).await {
+        Ok(items) => collect_pods(&mut metrics, items),
+        Err(error) => tracing::debug!(%error, "no pod metrics"),
+    }
+    metrics
+}
+
+/// Reads only node usage.
+pub async fn fetch_nodes(client: &kube::Client) -> Metrics {
+    let mut metrics = Metrics::default();
+    match list_in(client, resource("NodeMetrics", "nodes"), None).await {
+        Ok(items) => collect_nodes(&mut metrics, items),
+        Err(error) => tracing::debug!(%error, "no node metrics"),
+    }
+    metrics
+}
+
 pub async fn fetch_report(client: &kube::Client) -> Report {
     let mut metrics = Metrics::default();
     let mut errors = Vec::new();
     let (pods, nodes) = tokio::join!(
-        list(client, resource("PodMetrics", "pods")),
-        list(client, resource("NodeMetrics", "nodes")),
+        list_in(client, resource("PodMetrics", "pods"), None),
+        list_in(client, resource("NodeMetrics", "nodes"), None),
     );
 
     match pods {
-        Ok(items) => {
-            for item in items {
-                let Some(name) = item.metadata.name.as_deref() else {
-                    continue;
-                };
-                let namespace = item.metadata.namespace.as_deref().unwrap_or_default();
-                metrics
-                    .usage
-                    .insert(format!("{namespace}/{name}"), pod_usage(&item.data));
-            }
-        }
+        Ok(items) => collect_pods(&mut metrics, items),
         Err(error) => {
             tracing::debug!(%error, "no pod metrics");
         }
     }
 
     match nodes {
-        Ok(items) => {
-            for item in items {
-                let Some(name) = item.metadata.name.clone() else {
-                    continue;
-                };
-                for (field, present) in [("cpu", &mut metrics.cpu), ("memory", &mut metrics.memory)]
-                {
-                    if item.data["usage"][field]
-                        .as_str()
-                        .and_then(parse_quantity)
-                        .is_some_and(|v| v.is_finite() && v >= 0.)
-                    {
-                        present.insert(name.clone());
-                    }
-                }
-                metrics
-                    .usage
-                    .insert(name, read_usage(item.data.get("usage")));
-            }
-        }
+        Ok(items) => collect_nodes(&mut metrics, items),
         Err(error) => {
             tracing::debug!(%error, "no node metrics");
             errors.push(format!("Node metrics: {}", error.user_message()));
@@ -183,8 +180,47 @@ pub async fn fetch_report(client: &kube::Client) -> Report {
     }
 }
 
-async fn list(client: &kube::Client, resource: ApiResource) -> Result<Vec<DynamicObject>> {
-    let api: Api<DynamicObject> = Api::all_with(client.clone(), &resource);
+fn collect_pods(metrics: &mut Metrics, items: Vec<DynamicObject>) {
+    for item in items {
+        let Some(name) = item.metadata.name.as_deref() else {
+            continue;
+        };
+        let namespace = item.metadata.namespace.as_deref().unwrap_or_default();
+        metrics
+            .usage
+            .insert(format!("{namespace}/{name}"), pod_usage(&item.data));
+    }
+}
+
+fn collect_nodes(metrics: &mut Metrics, items: Vec<DynamicObject>) {
+    for item in items {
+        let Some(name) = item.metadata.name.clone() else {
+            continue;
+        };
+        for (field, present) in [("cpu", &mut metrics.cpu), ("memory", &mut metrics.memory)] {
+            if item.data["usage"][field]
+                .as_str()
+                .and_then(parse_quantity)
+                .is_some_and(|v| v.is_finite() && v >= 0.)
+            {
+                present.insert(name.clone());
+            }
+        }
+        metrics
+            .usage
+            .insert(name, read_usage(item.data.get("usage")));
+    }
+}
+
+async fn list_in(
+    client: &kube::Client,
+    resource: ApiResource,
+    namespace: Option<&str>,
+) -> Result<Vec<DynamicObject>> {
+    let api: Api<DynamicObject> = match namespace {
+        Some(ns) => Api::namespaced_with(client.clone(), ns, &resource),
+        None => Api::all_with(client.clone(), &resource),
+    };
     Ok(api.list(&ListParams::default()).await?.items)
 }
 

@@ -349,42 +349,63 @@ pub async fn fetch(
         .as_ref()
         .map_or(0., |time| time.0.as_second() as f64);
     let history_start = (sample.at - seconds as f64).max(created);
-    match &session.connection_options().metrics {
-        MetricsSource::Disabled => errors.push("Metrics are disabled in cluster settings.".into()),
-        MetricsSource::Kubernetes => {
-            match metrics_api(&session, &object, node, selected.as_deref()).await {
-                Ok(value) => sample = value,
-                Err(error) => errors.push(format!("Kubernetes Metrics API: {error}")),
-            }
-        }
-        MetricsSource::Prometheus(config) => match prometheus_history(
-            &session.connection_options().proxy,
-            config,
-            &object,
-            node,
-            selected.as_deref(),
-            (history_start, sample.at),
-            seconds,
-        )
-        .await
-        {
-            Ok((values, partial_errors)) => {
-                errors.extend(partial_errors);
-                if let Some(value) = values.last() {
-                    sample = *value;
-                }
-                history = values;
-            }
-            Err(error) => errors.push(error),
-        },
-    }
-    if let Some(kind) = session.discovery().find("Event") {
-        let mut key = WatchKey::all(kind.resource.clone());
+    let events_future = async {
+        let kind = session.discovery().find("Event")?;
+        let mut key =
+            WatchKey::all(kind.resource.clone()).in_namespace(object.metadata.namespace.clone());
         key.fields = Some(format!(
             "involvedObject.uid={}",
             object.metadata.uid.as_deref().unwrap_or("")
         ));
-        match session.clone().list_objects(key).await {
+        Some(session.clone().list_objects(key).await)
+    };
+    let metrics_future = async {
+        match &session.connection_options().metrics {
+            MetricsSource::Disabled => (
+                None,
+                Vec::new(),
+                vec!["Metrics are disabled in cluster settings.".into()],
+            ),
+            MetricsSource::Kubernetes => {
+                match metrics_api(&session, &object, node, selected.as_deref()).await {
+                    Ok(value) => (Some(value), Vec::new(), Vec::new()),
+                    Err(error) => (
+                        None,
+                        Vec::new(),
+                        vec![format!("Kubernetes Metrics API: {error}")],
+                    ),
+                }
+            }
+            MetricsSource::Prometheus(config) => match prometheus_history(
+                &session.connection_options().proxy,
+                config,
+                &object,
+                node,
+                selected.as_deref(),
+                (history_start, sample.at),
+                seconds,
+            )
+            .await
+            {
+                Ok((values, partial_errors)) => {
+                    let latest = values.last().copied();
+                    (latest, values, partial_errors)
+                }
+                Err(error) => (None, Vec::new(), vec![error]),
+            },
+        }
+    };
+    let ((fetched_sample, fetched_history, metric_errors), fetched_events) =
+        tokio::join!(metrics_future, events_future);
+    if let Some(value) = fetched_sample {
+        sample = value;
+    }
+    if !fetched_history.is_empty() {
+        history = fetched_history;
+    }
+    errors.extend(metric_errors);
+    if let Some(result) = fetched_events {
+        match result {
             Ok(events) => {
                 for event in events {
                     let involved = &event.data["involvedObject"];
