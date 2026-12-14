@@ -392,10 +392,14 @@ impl Browser {
             return Err("The file location changed. Refresh before saving.".into());
         }
         self.verify(Some(&resolved)).await?;
+        let checksum = preview
+            .checksum
+            .clone()
+            .ok_or_else(|| "This preview has no checksum; refresh before saving.".to_string())?;
         let args = vec![
             preview.entry.path.clone(),
             text.len().to_string(),
-            preview.checksum.clone().unwrap(),
+            checksum,
             "1".into(),
         ];
         self.collect(
@@ -419,7 +423,7 @@ impl Browser {
     pub async fn rename(&self, source: &str, name: &str) -> Result<(), String> {
         let source = self.resolve(source).await?;
         protect(&source)?;
-        let parent = source.rsplit_once('/').unwrap().0;
+        let parent = source.rsplit_once('/').map_or("", |(parent, _)| parent);
         let destination = child(if parent.is_empty() { "/" } else { parent }, name)?;
         self.verify(Some(&source)).await?;
         self.verify(Some(&destination)).await?;

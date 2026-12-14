@@ -190,7 +190,7 @@ pub(crate) struct Target<'a> {
 }
 
 pub(crate) async fn run(target: Target<'_>, argv: &[String]) -> crate::Result<crate::exec::Output> {
-    use crate::exec::{MAX_OUTPUT, Output, TIMEOUT, read};
+    use crate::exec::{MAX_OUTPUT, Output, TIMEOUT, read_into};
     use std::process::Stdio;
     let failure = |error: std::io::Error| crate::Error::Forward {
         what: "kubectl exec failed".into(),
@@ -231,19 +231,31 @@ pub(crate) async fn run(target: Target<'_>, argv: &[String]) -> crate::Result<cr
     let mut child = command.spawn().map_err(failure)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    match tokio::time::timeout(TIMEOUT, async {
-        let (stdout, stderr) = tokio::join!(read(stdout), read(stderr));
-        let status = child.wait().await;
-        (stdout, stderr, status)
+    let mut stdout_buf = Vec::new();
+    let mut stderr_buf = Vec::new();
+    let stop = tokio::sync::Notify::new();
+    let collected = tokio::time::timeout(TIMEOUT, async {
+        let (out_truncated, err_truncated) = tokio::join!(
+            read_into(stdout, &mut stdout_buf, &stop),
+            read_into(stderr, &mut stderr_buf, &stop),
+        );
+        if out_truncated || err_truncated {
+            let _ = child.kill().await;
+            return Ok::<_, std::io::Error>((None, true));
+        }
+        let status = child.wait().await?;
+        Ok((Some(status), false))
     })
-    .await
-    {
-        Ok((stdout, stderr, status)) => {
-            let status = status.map_err(failure)?;
-            let note = if stdout.len() >= MAX_OUTPUT || stderr.len() >= MAX_OUTPUT {
+    .await;
+    let stdout = String::from_utf8_lossy(&stdout_buf).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_buf).into_owned();
+    match collected {
+        Ok(result) => {
+            let (status, truncated) = result.map_err(failure)?;
+            let note = if truncated || stdout.len() >= MAX_OUTPUT || stderr.len() >= MAX_OUTPUT {
                 Some(format!("Output truncated at {} KiB.", MAX_OUTPUT / 1024))
-            } else if !status.success() && stderr.is_empty() {
-                Some(format!("kubectl exited with {status}"))
+            } else if status.is_some_and(|status| !status.success()) && stderr.is_empty() {
+                status.map(|status| format!("kubectl exited with {status}"))
             } else {
                 None
             };
@@ -256,8 +268,9 @@ pub(crate) async fn run(target: Target<'_>, argv: &[String]) -> crate::Result<cr
         Err(_) => {
             let _ = child.kill().await;
             Ok(Output {
+                stdout,
+                stderr,
                 note: Some(format!("Stopped after {}s.", TIMEOUT.as_secs())),
-                ..Default::default()
             })
         }
     }

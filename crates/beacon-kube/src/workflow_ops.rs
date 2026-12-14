@@ -438,11 +438,14 @@ pub fn new_workflow(
                     None
                 }
             })
+            && let Some(object) = param.as_object_mut()
         {
-            param.as_object_mut().unwrap().remove("valueFrom");
-            param["value"] = json!(value);
+            object.remove("valueFrom");
+            object.insert("value".into(), json!(value));
         }
-        param.as_object_mut().unwrap().remove("default");
+        if let Some(object) = param.as_object_mut() {
+            object.remove("default");
+        }
     }
     arguments["parameters"] = json!(params);
     spec["arguments"] = arguments;
@@ -464,10 +467,12 @@ pub fn new_workflow(
         }
         for field in ["labels", "annotations"] {
             if let Some(values) = workflow_metadata.get(field).and_then(Value::as_object) {
-                metadata[field]
-                    .as_object_mut()
-                    .unwrap()
-                    .extend(values.clone());
+                if !metadata[field].is_object() {
+                    metadata[field] = json!({});
+                }
+                if let Some(target) = metadata[field].as_object_mut() {
+                    target.extend(values.clone());
+                }
             }
         }
     }

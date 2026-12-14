@@ -163,8 +163,17 @@ pub(crate) async fn run_with_transport(
     let stderr = process.stderr();
     let status = process.take_status();
 
-    let collected = tokio::time::timeout(TIMEOUT, async move {
-        let (out, err) = tokio::join!(read(stdout), read(stderr));
+    let mut stdout_buf = Vec::new();
+    let mut stderr_buf = Vec::new();
+    let stop = tokio::sync::Notify::new();
+    let collected = tokio::time::timeout(TIMEOUT, async {
+        let (out_truncated, err_truncated) = tokio::join!(
+            read_into(stdout, &mut stdout_buf, &stop),
+            read_into(stderr, &mut stderr_buf, &stop),
+        );
+        if out_truncated || err_truncated {
+            return (None, true);
+        }
 
         // The exec status arrives on its own channel, and it is the only place
         // a command that could not *start* is reported. Without it, `ls` in a
@@ -174,30 +183,40 @@ pub(crate) async fn run_with_transport(
             None => None,
         };
 
-        (out, err, failure)
+        (failure, false)
     })
     .await;
 
+    let stdout_text = String::from_utf8_lossy(&stdout_buf).into_owned();
+    let stderr_text = String::from_utf8_lossy(&stderr_buf).into_owned();
     let mut output = match collected {
-        Ok((stdout, stderr, failure)) => Output {
-            stdout,
-            stderr: match (stderr.is_empty(), failure) {
-                (_, None) => stderr,
-                (true, Some(failure)) => failure,
-                (false, Some(failure)) => format!("{stderr}\n{failure}"),
-            },
-            note: None,
-        },
+        Ok((failure, truncated)) => {
+            if truncated {
+                process.abort();
+            }
+            Output {
+                stdout: stdout_text,
+                stderr: match (stderr_text.is_empty(), failure) {
+                    (_, None) => stderr_text,
+                    (true, Some(failure)) => failure,
+                    (false, Some(failure)) => format!("{stderr_text}\n{failure}"),
+                },
+                note: truncated.then(|| format!("Output truncated at {} KiB.", MAX_OUTPUT / 1024)),
+            }
+        }
         Err(_) => {
             process.abort();
             Output {
+                stdout: stdout_text,
+                stderr: stderr_text,
                 note: Some(format!("Stopped after {}s.", TIMEOUT.as_secs())),
-                ..Default::default()
             }
         }
     };
 
-    if output.stdout.len() >= MAX_OUTPUT || output.stderr.len() >= MAX_OUTPUT {
+    if output.note.is_none()
+        && (output.stdout.len() >= MAX_OUTPUT || output.stderr.len() >= MAX_OUTPUT)
+    {
         output.note = Some(format!("Output truncated at {} KiB.", MAX_OUTPUT / 1024));
     }
 
@@ -223,28 +242,46 @@ fn failure_message(
     status.message.filter(|message| !message.is_empty())
 }
 
-pub(crate) async fn read(stream: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
+pub(crate) async fn read_into(
+    stream: Option<impl tokio::io::AsyncRead + Unpin>,
+    collected: &mut Vec<u8>,
+    stop: &tokio::sync::Notify,
+) -> bool {
     let Some(mut stream) = stream else {
-        return String::new();
+        return false;
     };
 
-    let mut collected = Vec::new();
     let mut chunk = [0u8; 8192];
+    let mut truncated = false;
 
     loop {
-        match stream.read(&mut chunk).await {
+        if collected.len() >= MAX_OUTPUT {
+            truncated = true;
+            stop.notify_waiters();
+            break;
+        }
+        let read = tokio::select! {
+            biased;
+            _ = stop.notified() => break,
+            result = stream.read(&mut chunk) => result,
+        };
+        match read {
             Ok(0) | Err(_) => break,
-            Ok(read) => {
-                let keep = read.min(MAX_OUTPUT - collected.len());
+            Ok(count) => {
+                let remaining = MAX_OUTPUT - collected.len();
+                let keep = count.min(remaining);
                 collected.extend_from_slice(&chunk[..keep]);
+                if count > remaining || collected.len() >= MAX_OUTPUT {
+                    truncated = true;
+                    stop.notify_waiters();
+                    break;
+                }
             }
         }
     }
 
     collected.truncate(MAX_OUTPUT);
-    // Container output is whatever the process wrote; it is not required to be
-    // UTF-8, and a lossy rendering beats refusing to show it.
-    String::from_utf8_lossy(&collected).into_owned()
+    truncated
 }
 
 #[cfg(test)]
@@ -350,5 +387,30 @@ mod tests {
 
         assert!(Output::default().is_empty());
         assert_eq!(Output::default().combined(), "");
+    }
+
+    #[tokio::test]
+    async fn read_into_stops_immediately_at_cap_and_notifies_sibling() {
+        let infinite = tokio::io::repeat(b'x');
+        let (mut writer, reader) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut writer, b"partial-stderr")
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let stop = tokio::sync::Notify::new();
+        let (out_truncated, err_truncated) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                tokio::join!(
+                    read_into(Some(infinite), &mut out, &stop),
+                    read_into(Some(reader), &mut err, &stop),
+                )
+            })
+            .await
+            .expect("must stop immediately when MAX_OUTPUT is reached");
+        assert!(out_truncated);
+        assert!(!err_truncated);
+        assert_eq!(out.len(), MAX_OUTPUT);
+        assert_eq!(err, b"partial-stderr");
     }
 }
