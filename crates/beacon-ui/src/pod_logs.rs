@@ -86,18 +86,19 @@ impl Record {
                 payload = rest;
             })
         });
-        let (format, mut fields) =
-            if let Ok(Value::Object(object)) = serde_json::from_str::<Value>(payload) {
-                let mut fields = BTreeMap::new();
-                for (name, value) in object {
-                    flatten(&name, &value, &mut fields, 0);
-                }
-                (Format::Json, fields)
-            } else if let Ok(fields) = logfmt(payload) {
-                (Format::Logfmt, fields)
-            } else {
-                (Format::Text, BTreeMap::new())
-            };
+        let (format, mut fields) = if payload.starts_with('{')
+            && let Ok(Value::Object(object)) = serde_json::from_str::<Value>(payload)
+        {
+            let mut fields = BTreeMap::new();
+            for (name, value) in object {
+                flatten(&name, &value, &mut fields, 0);
+            }
+            (Format::Json, fields)
+        } else if let Ok(fields) = logfmt(payload) {
+            (Format::Logfmt, fields)
+        } else {
+            (Format::Text, BTreeMap::new())
+        };
         let timestamp = timestamp.or_else(|| {
             ["time", "timestamp", "ts", "@timestamp"]
                 .iter()
@@ -285,18 +286,136 @@ impl Filter {
                 .to_string()
             })
     }
-    fn includes(&self, record: &Record, regex: Option<&Regex>) -> bool {
+    fn matches_metadata(&self, record: &Record) -> bool {
         (self.levels.is_empty() || self.levels.contains(record.level.label()))
             && self
                 .predicates
                 .iter()
                 .all(|(key, value)| record.fields.get(key).is_some_and(|actual| actual == value))
-            && (self.query.is_empty()
-                || regex.map_or_else(
-                    || !matches(&record.raw, &self.query).is_empty(),
-                    |regex| regex.is_match(&record.raw),
-                ))
     }
+}
+
+#[derive(Default)]
+enum QueryMatcher {
+    #[default]
+    Empty,
+    Ascii(Vec<u8>),
+    Unicode(String),
+}
+
+impl QueryMatcher {
+    fn new(query: &str) -> Self {
+        if query.is_empty() {
+            Self::Empty
+        } else if query.is_ascii() {
+            Self::Ascii(query.bytes().map(|b| b.to_ascii_lowercase()).collect())
+        } else {
+            Self::Unicode(query.to_lowercase())
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Ascii(needle) if text.is_ascii() => contains_ascii_ci(text.as_bytes(), needle),
+            _ => !self.find_matches(text).is_empty(),
+        }
+    }
+
+    fn find_matches(&self, text: &str) -> Vec<Range<usize>> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Ascii(needle) if text.is_ascii() => find_ascii_ci(text.as_bytes(), needle),
+            Self::Ascii(needle) => {
+                // Non-ASCII text can expand characters during Unicode case folding
+                // (e.g. Turkish `İ` -> `i\u{307}`), so map back through UTF-8 boundaries.
+                let query = std::str::from_utf8(needle).unwrap_or_default();
+                find_unicode_ci(text, query)
+            }
+            Self::Unicode(query) => find_unicode_ci(text, query),
+        }
+    }
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    let len = needle.len();
+    if len == 0 {
+        return true;
+    }
+    if haystack.len() < len {
+        return false;
+    }
+    let first = needle[0];
+    let limit = haystack.len() - len;
+    for i in 0..=limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + len]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+    let len = needle.len();
+    if len == 0 || haystack.len() < len {
+        return Vec::new();
+    }
+    let first = needle[0];
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    let limit = haystack.len() - len;
+    while i <= limit {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + len]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+        {
+            ranges.push(i..i + len);
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    ranges
+}
+
+fn find_unicode_ci(text: &str, lowered_query: &str) -> Vec<Range<usize>> {
+    if lowered_query.is_empty() {
+        return Vec::new();
+    }
+    let mut lower = String::with_capacity(text.len());
+    let mut original = Vec::with_capacity(text.len());
+    for (start, ch) in text.char_indices() {
+        let range = start..start + ch.len_utf8();
+        for lowered in ch.to_lowercase() {
+            let mut buf = [0u8; 4];
+            let encoded = lowered.encode_utf8(&mut buf);
+            original.extend(std::iter::repeat_n(range.clone(), encoded.len()));
+            lower.push_str(encoded);
+        }
+    }
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for (start, matched) in lower.match_indices(lowered_query) {
+        let range = original[start].start..original[start + matched.len() - 1].end;
+        if let Some(last) = ranges.last_mut()
+            && last.end > range.start
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            ranges.push(range);
+        }
+    }
+    ranges
 }
 
 #[derive(Clone)]
@@ -316,6 +435,8 @@ pub(crate) struct Display {
     pub error: Option<String>,
     filter: Filter,
     expression: Option<Regex>,
+    query_matcher: QueryMatcher,
+    revision: u64,
     seen: i64,
     next_id: usize,
     dirty: bool,
@@ -328,6 +449,9 @@ pub(crate) struct Change {
     pub prepended: usize,
 }
 impl Display {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn set_source(&mut self, source: String) {
         self.source = Some(source);
     }
@@ -337,6 +461,7 @@ impl Display {
         self.rows.clear();
         self.seen = 0;
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
     }
     pub fn toggle_bookmark(&mut self, id: usize) {
         if self.bookmarks.remove(&id).is_none()
@@ -372,6 +497,11 @@ impl Display {
         let changed = filter != &self.filter;
         let reset = self.dirty || changed;
         if changed {
+            self.query_matcher = if filter.regex {
+                QueryMatcher::Empty
+            } else {
+                QueryMatcher::new(&filter.query)
+            };
             match filter.expression() {
                 Ok(expression) => {
                     self.expression = expression;
@@ -446,10 +576,14 @@ impl Display {
                 .filter_map(|(_, id, record)| self.row(*id, record))
                 .collect();
         }
+        let added = self.rows.len().saturating_sub(before_append);
+        if reset || removed > 0 || added > 0 || prepended > 0 {
+            self.revision = self.revision.wrapping_add(1);
+        }
         Change {
             reset,
             removed,
-            added: self.rows.len().saturating_sub(before_append),
+            added,
             prepended,
         }
     }
@@ -471,19 +605,51 @@ impl Display {
     }
 
     fn row(&self, id: usize, record: &Arc<Record>) -> Option<Row> {
-        let regex = self.expression.as_ref();
-        if self.error.is_some() || !self.filter.includes(record, regex) {
+        if self.error.is_some() || !self.filter.matches_metadata(record) {
             return None;
         }
-        let text = record.presentation(&self.filter);
-        let matches = if let Some(regex) = regex {
-            regex
-                .find_iter(&text)
-                .filter(|found| !found.is_empty())
-                .map(|found| found.range())
-                .collect()
+        let raw_is_display = !self.filter.compact || record.format == Format::Text;
+        let regex = self.expression.as_ref();
+        let (text, matches) = if let Some(regex) = regex {
+            if raw_is_display {
+                let mut found = regex
+                    .find_iter(&record.raw)
+                    .filter(|found| !found.is_empty())
+                    .map(|found| found.range())
+                    .peekable();
+                if found.peek().is_none() && !regex.is_match(&record.raw) {
+                    return None;
+                }
+                (record.raw.clone(), found.collect())
+            } else {
+                if !regex.is_match(&record.raw) {
+                    return None;
+                }
+                let text = record.presentation(&self.filter);
+                let matches = regex
+                    .find_iter(&text)
+                    .filter(|found| !found.is_empty())
+                    .map(|found| found.range())
+                    .collect();
+                (text, matches)
+            }
+        } else if !self.query_matcher.is_empty() {
+            if raw_is_display {
+                let matches = self.query_matcher.find_matches(&record.raw);
+                if matches.is_empty() {
+                    return None;
+                }
+                (record.raw.clone(), matches)
+            } else {
+                if !self.query_matcher.is_match(&record.raw) {
+                    return None;
+                }
+                let text = record.presentation(&self.filter);
+                let matches = self.query_matcher.find_matches(&text);
+                (text, matches)
+            }
         } else {
-            matches(&text, &self.filter.query)
+            (record.presentation(&self.filter), Vec::new())
         };
         Some(Row {
             id,
@@ -506,33 +672,9 @@ impl Display {
 
 /// Literal, case-insensitive Unicode search; map expanded lowercase characters
 /// back to the original UTF-8 boundaries before highlighting.
+#[cfg(test)]
 pub(crate) fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let mut lower = String::new();
-    let mut original = Vec::new();
-    for (start, ch) in text.char_indices() {
-        let lowered = ch.to_lowercase().collect::<String>();
-        original.extend(std::iter::repeat_n(
-            start..start + ch.len_utf8(),
-            lowered.len(),
-        ));
-        lower.push_str(&lowered);
-    }
-    let query = query.to_lowercase();
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    for (start, matched) in lower.match_indices(&query) {
-        let range = original[start].start..original[start + matched.len() - 1].end;
-        if let Some(last) = ranges.last_mut()
-            && last.end > range.start
-        {
-            last.end = last.end.max(range.end);
-        } else {
-            ranges.push(range);
-        }
-    }
-    ranges
+    QueryMatcher::new(query).find_matches(text)
 }
 
 #[cfg(test)]
@@ -544,6 +686,11 @@ mod tests {
         assert_eq!(matches("İ", "i"), vec![0..2]);
         assert_eq!(matches("a.*b A.*B", ".*"), vec![1..3, 6..8]);
         assert_eq!(matches("错误错误", "错误"), vec![0..6, 6..12]);
+        assert_eq!(matches("aaaa", "aa"), vec![0..2, 2..4]);
+        assert_eq!(
+            matches("Error error ERROR", "error"),
+            vec![0..5, 6..11, 12..17]
+        );
         assert!(matches("abc", "").is_empty());
     }
     #[test]

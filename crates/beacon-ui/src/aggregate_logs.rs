@@ -502,8 +502,8 @@ impl AggregateLogs {
             self.scroll = UniformListScrollHandle::new();
             self.wrapped.reset(self.display.borrow().rows.len());
         } else {
-            if change.removed > 0 {
-                self.wrapped.splice(0..change.removed, 0);
+            if change.removed > 0 || change.prepended > 0 {
+                self.wrapped.splice(0..change.removed, change.prepended);
             }
             if change.added > 0 {
                 let count = self.wrapped.item_count();

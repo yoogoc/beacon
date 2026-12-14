@@ -269,8 +269,16 @@ impl LogWorkbench {
         if self.exporting {
             return;
         }
-        let text = self.display.borrow().text();
-        let count = self.display.borrow().rows.len();
+        // Snapshot lightweight SharedString handles so clicking Export never
+        // concatenates megabytes of retained log text on the foreground thread.
+        let lines: Vec<SharedString> = self
+            .display
+            .borrow()
+            .rows
+            .iter()
+            .map(|row| row.record.raw.clone())
+            .collect();
+        let count = lines.len();
         let directory = directories::UserDirs::new()
             .map(|dirs| dirs.download_dir().unwrap_or(dirs.home_dir()).to_owned())
             .unwrap_or_else(std::env::temp_dir);
@@ -286,33 +294,36 @@ impl LogWorkbench {
         self._export = Some(cx.spawn(async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => {
+                    let saved_path = path.clone();
                     cx.background_executor()
                         .spawn(async move {
                             let folder = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                            let mut temporary = tempfile::NamedTempFile::new_in(folder)
+                            let temporary = tempfile::NamedTempFile::new_in(folder)
                                 .map_err(|error| error.to_string())?;
+                            let mut writer = std::io::BufWriter::new(temporary);
+                            for (index, line) in lines.iter().enumerate() {
+                                if index > 0 {
+                                    writer.write_all(b"\n").map_err(|error| error.to_string())?;
+                                }
+                                writer
+                                    .write_all(line.as_bytes())
+                                    .map_err(|error| error.to_string())?;
+                            }
+                            let temporary = writer
+                                .into_inner()
+                                .map_err(|error| error.into_error().to_string())?;
                             temporary
-                                .write_all(text.as_bytes())
-                                .map_err(|error| error.to_string())?;
-                            temporary
-                                .as_file_mut()
+                                .as_file()
                                 .sync_all()
                                 .map_err(|error| error.to_string())?;
                             temporary
                                 .persist(&path)
                                 .map_err(|error| error.to_string())?;
-                            Ok(crate::i18n::message(
-                                "messages.exported_count_matching_retained_lines_to",
-                                &[
-                                    ("count", (count).to_string()),
-                                    ("value0", (path.display()).to_string()),
-                                ],
-                            )
-                            .to_string())
+                            Ok(Some(saved_path))
                         })
                         .await
                 }
-                Ok(Ok(None)) => Ok("Export cancelled.".into()),
+                Ok(Ok(None)) => Ok(None),
                 other => Err(crate::i18n::message(
                     "messages.could_not_choose_an_export_file_other",
                     &[("other", format!("{:?}", other))],
@@ -321,7 +332,19 @@ impl LogWorkbench {
             };
             let _ = view.update(cx, |view, cx| {
                 view.exporting = false;
-                view.message = Some(result.unwrap_or_else(|error: String| error));
+                let message = match result {
+                    Ok(Some(path)) => crate::i18n::message(
+                        "messages.exported_count_matching_retained_lines_to",
+                        &[
+                            ("count", (count).to_string()),
+                            ("value0", (path.display()).to_string()),
+                        ],
+                    )
+                    .to_string(),
+                    Ok(None) => crate::i18n::text("Export cancelled.").to_string(),
+                    Err(error) => error,
+                };
+                view.message = Some(message);
                 cx.notify();
             });
         }));

@@ -207,7 +207,10 @@ pub(crate) struct LogLineWidths {
     dropped: usize,
     #[cfg(test)]
     widths: VecDeque<Pixels>,
-    projected: std::collections::BTreeMap<usize, (SharedString, Pixels)>,
+    projected: std::collections::HashMap<usize, (SharedString, Pixels, u64)>,
+    generation: u64,
+    cached_key: Option<(u64, usize, Option<usize>, Option<usize>)>,
+    cached_widest: Option<usize>,
 }
 
 fn render_log_row(
@@ -412,32 +415,50 @@ impl LogLineWidths {
         mut measure: impl FnMut(&str) -> Pixels,
     ) -> Option<usize> {
         let font = (font, size);
+        let key = (
+            display.revision(),
+            display.rows.len(),
+            display.rows.front().map(|row| row.id),
+            display.rows.back().map(|row| row.id),
+        );
+        if self.font.as_ref() == Some(&font) && self.cached_key == Some(key) {
+            return self.cached_widest;
+        }
         if self.font.as_ref() != Some(&font) {
             self.projected.clear();
             self.font = Some(font);
         }
-        let ids = display
-            .rows
-            .iter()
-            .map(|row| row.id)
-            .collect::<std::collections::BTreeSet<_>>();
-        self.projected.retain(|id, _| ids.contains(id));
-        display
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let cached = self
-                    .projected
-                    .entry(row.id)
-                    .or_insert_with(|| (row.text.clone(), measure(&row.text)));
-                if cached.0 != row.text {
-                    *cached = (row.text.clone(), measure(&row.text));
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let mut widest: Option<(usize, Pixels)> = None;
+        for (index, row) in display.rows.iter().enumerate() {
+            let width = match self.projected.get_mut(&row.id) {
+                Some((cached_text, cached_width, seen)) if *cached_text == row.text => {
+                    *seen = generation;
+                    *cached_width
                 }
-                (index, cached.1)
-            })
-            .reduce(|a, b| if b.1 > a.1 { b } else { a })
-            .map(|(index, _)| index)
+                Some(entry) => {
+                    let measured = measure(&row.text);
+                    *entry = (row.text.clone(), measured, generation);
+                    measured
+                }
+                None => {
+                    let measured = measure(&row.text);
+                    self.projected
+                        .insert(row.id, (row.text.clone(), measured, generation));
+                    measured
+                }
+            };
+            if widest.is_none_or(|(_, current)| width > current) {
+                widest = Some((index, width));
+            }
+        }
+        if self.projected.len() > display.rows.len().saturating_add(1024) {
+            self.projected.retain(|_, (_, _, seen)| *seen == generation);
+        }
+        self.cached_key = Some(key);
+        self.cached_widest = widest.map(|(index, _)| index);
+        self.cached_widest
     }
     #[cfg(test)]
     fn widest(
@@ -2268,5 +2289,48 @@ mod tests {
             Some(49_999)
         );
         assert_eq!(measured, 1);
+    }
+
+    #[test]
+    fn widest_display_skips_rescanning_unchanged_revisions_and_tracks_updates() {
+        let mut logs = LogBuffer::new();
+        logs.extend(["short", "a much longer log line"].map(str::to_string));
+        let mut display = crate::pod_logs::Display::default();
+        display.update(&logs, "");
+        let mut widths = LogLineWidths::default();
+        let font = font("monospace");
+
+        let measured = std::cell::Cell::new(0usize);
+        let mut measure = |line: &str| {
+            measured.set(measured.get() + 1);
+            px(line.len() as f32)
+        };
+        assert_eq!(
+            widths.widest_display(&display, font.clone(), px(12.), &mut measure),
+            Some(1)
+        );
+        assert_eq!(measured.get(), 2);
+
+        // Repeated render frames with unchanged revision cost zero measurements.
+        assert_eq!(
+            widths.widest_display(&display, font.clone(), px(12.), &mut measure),
+            Some(1)
+        );
+        assert_eq!(measured.get(), 2);
+
+        logs.push("the single longest appended log line in this buffer".to_string());
+        display.update(&logs, "");
+        assert_eq!(
+            widths.widest_display(&display, font.clone(), px(12.), &mut measure),
+            Some(2)
+        );
+        assert_eq!(measured.get(), 3);
+
+        // Changing font size invalidates cached geometry.
+        assert_eq!(
+            widths.widest_display(&display, font, px(14.), &mut measure),
+            Some(2)
+        );
+        assert_eq!(measured.get(), 6);
     }
 }
