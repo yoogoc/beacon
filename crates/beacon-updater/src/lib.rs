@@ -376,7 +376,11 @@ fn eligible(
         && (channel == Channel::Development || (!prerelease && candidate.pre.is_empty()))
 }
 fn validate_asset_url(url: &Url, tag: &str) -> Result<()> {
-    let prefix = format!("/{REPOSITORY}/releases/download/{tag}/");
+    validate_asset_url_for_repository(url, REPOSITORY, tag)
+}
+
+pub fn validate_asset_url_for_repository(url: &Url, repository: &str, tag: &str) -> Result<()> {
+    let prefix = format!("/{repository}/releases/download/{tag}/");
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
         || !url.path().starts_with(&prefix)

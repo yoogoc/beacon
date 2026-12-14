@@ -291,6 +291,21 @@ fn replace(staged: &Path, target: &Path, backup: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// Restores `backup` to `target` without deleting `target` in place first:
+/// moving the failed replacement into `failed_slot` inside staging keeps
+/// rollback atomic and prevents dropping `staging` from destroying `backup`
+/// if recursive removal fails midway.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn rollback(target: &Path, backup: &Path, failed_slot: &Path) -> Result<()> {
+    fs::rename(target, failed_slot)
+        .context("Could not move the failed update aside before rollback")?;
+    if let Err(error) = fs::rename(backup, target) {
+        let _ = fs::rename(failed_slot, target);
+        return Err(error).context("Could not restore the original application");
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn install_app(package: &Path, bundle: &Path, executable: &Path) -> Result<()> {
     if app_bundle(executable).as_deref() != Some(bundle) {
@@ -315,16 +330,18 @@ fn install_app(package: &Path, bundle: &Path, executable: &Path) -> Result<()> {
     }
     let backup = staging.path().join("previous.app");
     replace(&apps[0], bundle, &backup)?;
-    let status = Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg(bundle)
-        .status()?;
-    if !status.success() {
-        fs::remove_dir_all(bundle)?;
-        fs::rename(&backup, bundle)?;
-        bail!("Could not reopen Beacon; the original application was restored");
+    let relaunch = Command::new("/usr/bin/open").arg("-n").arg(bundle).status();
+    match relaunch {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => {
+            rollback(bundle, &backup, &staging.path().join("failed.app"))?;
+            bail!("Could not reopen Beacon; the original application was restored");
+        }
+        Err(error) => {
+            rollback(bundle, &backup, &staging.path().join("failed.app"))?;
+            Err(error).context("Could not reopen Beacon; the original application was restored")
+        }
     }
-    Ok(())
 }
 #[cfg(target_os = "linux")]
 fn install_appimage(package: &Path, target: &Path) -> Result<()> {
@@ -343,8 +360,7 @@ fn install_appimage(package: &Path, target: &Path) -> Result<()> {
         command.env_remove(name);
     }
     if let Err(error) = command.spawn() {
-        fs::remove_file(target)?;
-        fs::rename(&backup, target)?;
+        rollback(target, &backup, &staging.path().join("failed.AppImage"))?;
         return Err(error).context("Could not reopen Beacon; the original AppImage was restored");
     }
     Ok(())
@@ -463,6 +479,24 @@ mod tests {
         fs::write(&target, "original").unwrap();
         assert!(replace(&temp.path().join("missing"), &target, &backup).is_err());
         assert_eq!(fs::read_to_string(target).unwrap(), "original");
+        assert!(!backup.exists());
+    }
+    #[test]
+    fn rollback_moves_failed_update_aside_and_restores_backup_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("Beacon.app");
+        let staged = temp.path().join("new.app");
+        let backup = temp.path().join("previous.app");
+        let failed = temp.path().join("failed.app");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("version"), "1.0").unwrap();
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("version"), "2.0").unwrap();
+        replace(&staged, &target, &backup).unwrap();
+        assert_eq!(fs::read_to_string(target.join("version")).unwrap(), "2.0");
+        rollback(&target, &backup, &failed).unwrap();
+        assert_eq!(fs::read_to_string(target.join("version")).unwrap(), "1.0");
+        assert_eq!(fs::read_to_string(failed.join("version")).unwrap(), "2.0");
         assert!(!backup.exists());
     }
 }
