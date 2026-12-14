@@ -21,8 +21,8 @@ use std::{
 };
 
 use futures::{
-    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, Stream, StreamExt as _, TryStreamExt as _,
-    channel::mpsc,
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, SinkExt as _, Stream, StreamExt as _,
+    TryStreamExt as _, channel::mpsc,
 };
 use k8s_openapi::api::core::v1::Pod;
 use kube::{Api, api::LogParams};
@@ -40,6 +40,10 @@ const BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// Flush early once this many lines are waiting.
 const BATCH_LIMIT: usize = 2_000;
+
+/// Bounded event channel capacity between the Tokio reader and the UI loop so
+/// a bursty container applies backpressure instead of growing memory unbounded.
+const CHANNEL_CAPACITY: usize = 64;
 
 /// Pending containers can take minutes to start; keep the pane open without
 /// flooding pods/log, or adding a pods/get permission requirement.
@@ -180,7 +184,7 @@ pub enum LogEvent {
 }
 
 struct Events {
-    receiver: mpsc::UnboundedReceiver<LogEvent>,
+    receiver: mpsc::Receiver<LogEvent>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -323,7 +327,7 @@ pub(crate) fn spawn_follow(
     runtime: &tokio::runtime::Handle,
     recent_first: bool,
 ) -> impl Stream<Item = LogEvent> + use<> {
-    let (sender, receiver) = mpsc::unbounded();
+    let (mut sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
 
     let task = runtime.spawn(async move {
         let api: Api<Pod> = Api::namespaced(client, &namespace);
@@ -350,30 +354,40 @@ pub(crate) fn spawn_follow(
             match api.log_stream(&pod, &params).await {
                 Ok(stream) => break stream,
                 Err(error) if !options.previous && waiting_to_start(&error) => {
-                    if !waiting && sender.unbounded_send(LogEvent::Waiting).is_err() {
+                    if !waiting && sender.send(LogEvent::Waiting).await.is_err() {
                         return;
                     }
                     waiting = true;
                     tokio::time::sleep(START_RETRY).await;
                 }
                 Err(error) => {
-                    let _ = sender.unbounded_send(LogEvent::Failed(error.to_string()));
+                    let _ = sender.send(LogEvent::Failed(error.to_string())).await;
                     return;
                 }
             }
         };
-        if sender.unbounded_send(LogEvent::Opened).is_err() {
+        if sender.send(LogEvent::Opened).await.is_err() {
             return;
         }
 
         if recent_first && let Some(until) = options.until_time {
-            let end =
-                recent::load_range(stream, &api, &pod, &options, until, range_start, &sender).await;
-            let _ = sender.unbounded_send(end);
+            let end = recent::load_range(
+                stream,
+                &api,
+                &pod,
+                &options,
+                until,
+                range_start,
+                &mut sender,
+            )
+            .await;
+            let _ = sender.send(end).await;
             return;
         }
 
         let (anchor_tx, anchor_rx) = tokio::sync::oneshot::channel();
+        let mut read_sender = sender.clone();
+        let mut backfill_sender = sender.clone();
         let read = async {
             let mut preview = preview_tail.then(|| recent::Preview::new(anchor_tx));
             let mut lines = stream.lines();
@@ -399,7 +413,7 @@ pub(crate) fn spawn_follow(
                         None => break,
                         Some(Err(error)) => {
                             if !pending.is_empty() {
-                                let _ = sender.unbounded_send(LogEvent::Lines(pending));
+                                let _ = read_sender.send(LogEvent::Lines(pending)).await;
                             }
                             return LogEvent::Failed(error.to_string());
                         }
@@ -407,8 +421,9 @@ pub(crate) fn spawn_follow(
                     _ = ticker.tick(), if !pending.is_empty() => true,
                 };
                 if flush
-                    && sender
-                        .unbounded_send(LogEvent::Lines(std::mem::take(&mut pending)))
+                    && read_sender
+                        .send(LogEvent::Lines(std::mem::take(&mut pending)))
+                        .await
                         .is_err()
                 {
                     break;
@@ -418,20 +433,20 @@ pub(crate) fn spawn_follow(
                 }
             }
             if !pending.is_empty() {
-                let _ = sender.unbounded_send(LogEvent::Lines(pending));
+                let _ = read_sender.send(LogEvent::Lines(pending)).await;
             }
             LogEvent::Closed
         };
         let backfill = async {
             if let Ok(anchor) = anchor_rx.await
                 && let Err(error) =
-                    recent::load_history(&api, &pod, &options, anchor, &sender).await
+                    recent::load_history(&api, &pod, &options, anchor, &mut backfill_sender).await
             {
-                let _ = sender.unbounded_send(LogEvent::HistoryFailed(error));
+                let _ = backfill_sender.send(LogEvent::HistoryFailed(error)).await;
             }
         };
         let (end, ()) = tokio::join!(read, backfill);
-        let _ = sender.unbounded_send(end);
+        let _ = sender.send(end).await;
     });
 
     Events { receiver, task }

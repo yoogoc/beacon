@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{SinkExt as _, StreamExt as _, channel::mpsc};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::terminal::TerminalEvent;
@@ -77,10 +77,12 @@ impl Drop for KillOnDrop {
     }
 }
 
+const EVENT_CHANNEL_CAPACITY: usize = 128;
+
 struct Process {
     _kill: KillOnDrop,
     input: tokio::sync::mpsc::UnboundedSender<Input>,
-    events: mpsc::UnboundedReceiver<Event>,
+    events: mpsc::Receiver<Event>,
 }
 
 fn spawn(command: CommandBuilder, runtime: &tokio::runtime::Handle) -> Result<Process, String> {
@@ -106,8 +108,8 @@ fn spawn(command: CommandBuilder, runtime: &tokio::runtime::Handle) -> Result<Pr
     let kill = KillOnDrop(Some(child.clone_killer()));
     drop(pair.slave);
 
-    let (events_tx, events) = mpsc::unbounded();
-    let output_tx = events_tx.clone();
+    let (events_tx, events) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    let mut output_tx = events_tx.clone();
     let (drained_tx, drained_rx) = std::sync::mpsc::channel();
     runtime.spawn_blocking(move || {
         let mut chunk = [0; 8192];
@@ -115,9 +117,10 @@ fn spawn(command: CommandBuilder, runtime: &tokio::runtime::Handle) -> Result<Pr
             match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(count) => {
-                    if output_tx
-                        .unbounded_send(Event::Output(chunk[..count].to_vec()))
-                        .is_err()
+                    if futures::executor::block_on(
+                        output_tx.send(Event::Output(chunk[..count].to_vec())),
+                    )
+                    .is_err()
                     {
                         break;
                     }
@@ -133,12 +136,12 @@ fn spawn(command: CommandBuilder, runtime: &tokio::runtime::Handle) -> Result<Pr
         let _ = drained_tx.send(());
     });
 
-    let exit_tx = events_tx.clone();
+    let mut exit_tx = events_tx.clone();
     runtime.spawn_blocking(move || {
         let status = child.wait().map_err(|error| error.to_string());
         // Preserve the final error/output before delivering Finished.
         let _ = drained_rx.recv();
-        let _ = exit_tx.unbounded_send(Event::Finished(status));
+        let _ = futures::executor::block_on(exit_tx.send(Event::Finished(status)));
     });
 
     let (input, input_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -154,7 +157,7 @@ fn write_input(
     master: Box<dyn MasterPty + Send>,
     mut writer: Box<dyn Write + Send>,
     mut input: tokio::sync::mpsc::UnboundedReceiver<Input>,
-    events: mpsc::UnboundedSender<Event>,
+    mut events: mpsc::Sender<Event>,
 ) {
     while let Some(input) = input.blocking_recv() {
         let result = match input {
@@ -172,7 +175,7 @@ fn write_input(
                 .map_err(|error| error.to_string()),
         };
         if let Err(error) = result {
-            let _ = events.unbounded_send(Event::Failed(error));
+            let _ = futures::executor::block_on(events.send(Event::Failed(error)));
             break;
         }
     }
@@ -265,7 +268,7 @@ pub(crate) async fn attach(
     argv: &[String],
     input: &mut mpsc::UnboundedReceiver<Vec<u8>>,
     resize: &mut mpsc::UnboundedReceiver<(u16, u16)>,
-    events: &mpsc::UnboundedSender<TerminalEvent>,
+    events: &mut mpsc::Sender<TerminalEvent>,
 ) -> Result<(), String> {
     let command = command(
         target.context,
@@ -291,13 +294,13 @@ pub(crate) async fn attach(
                 Some(Event::Output(bytes)) => {
                     if !connected {
                         connected = true;
-                        let _ = events.unbounded_send(TerminalEvent::Connected);
+                        let _ = events.send(TerminalEvent::Connected).await;
                     }
-                    if events.unbounded_send(TerminalEvent::Output(bytes)).is_err() { return Ok(()); }
+                    if events.send(TerminalEvent::Output(bytes)).await.is_err() { return Ok(()); }
                 }
                 Some(Event::Finished(Ok(status))) if status.success() => {
                     process._kill.0 = None;
-                    let _ = events.unbounded_send(TerminalEvent::Closed);
+                    let _ = events.send(TerminalEvent::Closed).await;
                     return Ok(());
                 }
                 Some(Event::Finished(Ok(status))) => {

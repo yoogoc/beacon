@@ -34,8 +34,12 @@ pub enum TerminalEvent {
     Failed(String),
 }
 
+/// Bounded output channel capacity so noisy commands apply backpressure to the
+/// container stream instead of buffering megabytes in memory.
+const EVENT_CHANNEL_CAPACITY: usize = 128;
+
 struct Events {
-    receiver: mpsc::UnboundedReceiver<TerminalEvent>,
+    receiver: mpsc::Receiver<TerminalEvent>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -168,7 +172,7 @@ pub(crate) fn attach_with_transport(
     } = target;
     let (input_tx, mut input_rx) = mpsc::unbounded::<Vec<u8>>();
     let (resize_tx, mut resize_rx) = mpsc::unbounded::<(u16, u16)>();
-    let (events_tx, events_rx) = mpsc::unbounded();
+    let (mut events_tx, events_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
 
     let task = runtime.spawn(async move {
         let api: Api<Pod> = Api::namespaced(client, &namespace);
@@ -185,25 +189,27 @@ pub(crate) fn attach_with_transport(
                 let target = crate::kubectl::Target {
                     context: &context, namespace: &namespace, pod: &pod, container: container.as_deref(), transport: &transport,
                 };
-                if let Err(error) = crate::kubectl::attach(target, &command, &mut input_rx, &mut resize_rx, &events_tx).await {
-                    let _ = events_tx.unbounded_send(TerminalEvent::Failed(error));
+                if let Err(error) = crate::kubectl::attach(target, &command, &mut input_rx, &mut resize_rx, &mut events_tx).await {
+                    let _ = events_tx.send(TerminalEvent::Failed(error)).await;
                 }
                 return;
             }
             Ok(Err(error)) => {
-                let _ = events_tx.unbounded_send(TerminalEvent::Failed(crate::error::diagnose(&error)));
+                let _ = events_tx.send(TerminalEvent::Failed(crate::error::diagnose(&error))).await;
                 return;
             }
             Err(_) => {
-                let _ = events_tx.unbounded_send(TerminalEvent::Failed("Timed out after 30s while connecting to the container. Check the cluster connection and try again.".into()));
+                let _ = events_tx.send(TerminalEvent::Failed("Timed out after 30s while connecting to the container. Check the cluster connection and try again.".into())).await;
                 return;
             }
         };
 
         let (Some(mut stdin), Some(mut stdout)) = (process.stdin(), process.stdout()) else {
-            let _ = events_tx.unbounded_send(TerminalEvent::Failed(
-                "the API server did not open a terminal".to_string(),
-            ));
+            let _ = events_tx
+                .send(TerminalEvent::Failed(
+                    "the API server did not open a terminal".to_string(),
+                ))
+                .await;
             return;
         };
         let mut sizes = process.terminal_size();
@@ -211,7 +217,7 @@ pub(crate) fn attach_with_transport(
         // reported. Without it a distroless container -- which has no shell at
         // all -- produces a pane that opens and closes with nothing said.
         let status = process.take_status();
-        if events_tx.unbounded_send(TerminalEvent::Connected).is_err() {
+        if events_tx.send(TerminalEvent::Connected).await.is_err() {
             return;
         }
 
@@ -221,12 +227,13 @@ pub(crate) fn attach_with_transport(
                 read = stdout.read(&mut chunk) => match read {
                     Ok(0) => break,
                     Err(error) => {
-                        let _ = events_tx.unbounded_send(TerminalEvent::Failed(error.to_string()));
+                        let _ = events_tx.send(TerminalEvent::Failed(error.to_string())).await;
                         return;
                     }
                     Ok(read) => {
                         if events_tx
-                            .unbounded_send(TerminalEvent::Output(chunk[..read].to_vec()))
+                            .send(TerminalEvent::Output(chunk[..read].to_vec()))
+                            .await
                             .is_err()
                         {
                             // The pane is gone. Dropping everything here closes
@@ -238,7 +245,7 @@ pub(crate) fn attach_with_transport(
                 typed = futures::StreamExt::next(&mut input_rx) => match typed {
                     Some(bytes) => {
                         if let Err(error) = stdin.write_all(&bytes).await {
-                            let _ = events_tx.unbounded_send(TerminalEvent::Failed(error.to_string()));
+                            let _ = events_tx.send(TerminalEvent::Failed(error.to_string())).await;
                             return;
                         }
                         let _ = stdin.flush().await;
@@ -261,10 +268,12 @@ pub(crate) fn attach_with_transport(
         };
         let transport_failure = process.join().await.err().map(|error| crate::error::diagnose(&error));
 
-        let _ = events_tx.unbounded_send(match failure.or(transport_failure) {
-            Some(failure) => TerminalEvent::Failed(failure),
-            None => TerminalEvent::Closed,
-        });
+        let _ = events_tx
+            .send(match failure.or(transport_failure) {
+                Some(failure) => TerminalEvent::Failed(failure),
+                None => TerminalEvent::Closed,
+            })
+            .await;
     });
 
     (

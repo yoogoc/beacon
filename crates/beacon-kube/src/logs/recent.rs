@@ -1,7 +1,7 @@
 //! A small tail and a wider snapshot overlap at the first server timestamp.
 //! The tail remains connected while the independent snapshot is being read.
 use super::{BATCH_WINDOW, LogBuffer, LogEvent, LogOptions};
-use futures::{AsyncBufRead, AsyncBufReadExt as _, TryStreamExt as _, channel::mpsc};
+use futures::{AsyncBufRead, AsyncBufReadExt as _, SinkExt as _, TryStreamExt as _, channel::mpsc};
 use k8s_openapi::{api::core::v1::Pod, jiff::Timestamp};
 use kube::Api;
 use tokio::sync::oneshot;
@@ -78,7 +78,7 @@ pub(super) async fn load_history(
     pod: &str,
     options: &LogOptions,
     anchor: Anchor,
-    sender: &mpsc::UnboundedSender<LogEvent>,
+    sender: &mut mpsc::Sender<LogEvent>,
 ) -> Result<(), String> {
     let mut params = options.to_params();
     let show_timestamps = params.timestamps;
@@ -120,7 +120,7 @@ pub(super) async fn load_range(
     options: &LogOptions,
     until: Timestamp,
     split: Option<Timestamp>,
-    sender: &mpsc::UnboundedSender<LogEvent>,
+    sender: &mut mpsc::Sender<LogEvent>,
 ) -> LogEvent {
     let first = range_snapshot(stream, options.since_time.max(split), until, true).await;
     let mut snapshot = match first {
@@ -128,7 +128,7 @@ pub(super) async fn load_range(
         Err(error) => return LogEvent::Failed(error),
     };
     let has_preview = !snapshot.is_empty();
-    send_snapshot_tail(&mut snapshot, sender);
+    send_snapshot_tail(&mut snapshot, sender).await;
     send_history(snapshot, true, sender).await;
 
     if let Some(split) = split {
@@ -143,25 +143,25 @@ pub(super) async fn load_range(
         match earlier {
             Ok(mut snapshot) => {
                 if !has_preview {
-                    send_snapshot_tail(&mut snapshot, sender);
+                    send_snapshot_tail(&mut snapshot, sender).await;
                 }
                 send_history(snapshot, true, sender).await;
             }
             Err(error) if !has_preview => return LogEvent::Failed(error),
             Err(error) => {
-                let _ = sender.unbounded_send(LogEvent::HistoryFailed(error));
+                let _ = sender.send(LogEvent::HistoryFailed(error)).await;
             }
         }
     }
     LogEvent::Closed
 }
 
-fn send_snapshot_tail(snapshot: &mut LogBuffer, sender: &mpsc::UnboundedSender<LogEvent>) {
+async fn send_snapshot_tail(snapshot: &mut LogBuffer, sender: &mut mpsc::Sender<LogEvent>) {
     let tail = snapshot
         .lines
         .split_off(snapshot.len().saturating_sub(PREVIEW_LINES));
     if !tail.is_empty() {
-        let _ = sender.unbounded_send(LogEvent::Lines(tail.into()));
+        let _ = sender.send(LogEvent::Lines(tail.into())).await;
     }
 }
 
@@ -190,13 +190,15 @@ async fn range_snapshot(
 async fn send_history(
     mut history: LogBuffer,
     show_timestamps: bool,
-    sender: &mpsc::UnboundedSender<LogEvent>,
+    sender: &mut mpsc::Sender<LogEvent>,
 ) {
     if history.is_empty() && history.dropped() > 0 {
-        let _ = sender.unbounded_send(LogEvent::History {
-            lines: Vec::new(),
-            discarded: history.dropped(),
-        });
+        let _ = sender
+            .send(LogEvent::History {
+                lines: Vec::new(),
+                discarded: history.dropped(),
+            })
+            .await;
     }
     // Give the foreground a frame between chunks, including the first preview.
     let mut tick =
@@ -217,10 +219,11 @@ async fn send_history(
             })
             .collect();
         if sender
-            .unbounded_send(LogEvent::History {
+            .send(LogEvent::History {
                 lines: batch,
                 discarded: if start == 0 { history.dropped() } else { 0 },
             })
+            .await
             .is_err()
         {
             break;
