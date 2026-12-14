@@ -267,13 +267,60 @@ pub async fn list(client: &kube::Client, namespace: Option<&str>) -> Result<Vec<
     };
 
     // Filtering server-side keeps this from listing every Secret in the
-    // cluster, which on a large one is a lot of bytes for a short list.
-    let params = ListParams::default().fields(&format!("type={RELEASE_TYPE}"));
-    let secrets = api.list(&params).await?;
+    // cluster, and paginating avoids single oversized responses on busy clusters.
+    let mut params = ListParams::default()
+        .fields(&format!("type={RELEASE_TYPE}"))
+        .limit(500);
+    let mut secrets = Vec::new();
+    loop {
+        let page = api.list(&params).await?;
+        secrets.extend(page.items);
+        match page.metadata.continue_.filter(|token| !token.is_empty()) {
+            Some(token) => params = params.continue_token(&token),
+            None => break,
+        }
+    }
 
-    Ok(latest(secrets.items.iter().filter_map(|secret| {
-        read(secret).or_else(|| unreadable_summary(secret))
-    })))
+    Ok(list_from_secrets(&secrets))
+}
+
+/// Selects the newest revision per `(namespace, name)` via Helm's standard
+/// Secret labels before base64/gzip/JSON decoding, skipping superseded history.
+fn list_from_secrets(secrets: &[DynamicObject]) -> Vec<Release> {
+    let mut labeled_newest: HashMap<(String, String), (i64, &DynamicObject)> = HashMap::new();
+    let mut unlabeled: Vec<&DynamicObject> = Vec::new();
+
+    for secret in secrets {
+        if let Some((key, revision)) = label_identity(secret) {
+            match labeled_newest.get(&key) {
+                Some((existing, _)) if *existing >= revision => {}
+                _ => {
+                    labeled_newest.insert(key, (revision, secret));
+                }
+            }
+        } else {
+            unlabeled.push(secret);
+        }
+    }
+
+    latest(
+        labeled_newest
+            .into_values()
+            .map(|(_, secret)| secret)
+            .chain(unlabeled)
+            .filter_map(|secret| read(secret).or_else(|| unreadable_summary(secret))),
+    )
+}
+
+fn label_identity(secret: &DynamicObject) -> Option<((String, String), i64)> {
+    let labels = secret.metadata.labels.as_ref()?;
+    let name = labels.get("name")?.trim();
+    let revision = labels.get("version")?.parse::<i64>().ok()?;
+    if name.is_empty() || revision < 1 {
+        return None;
+    }
+    let namespace = secret.metadata.namespace.clone().unwrap_or_default();
+    Some(((namespace, name.to_owned()), revision))
 }
 
 /// A damaged newest revision still needs an entry so its history can be opened.
@@ -671,6 +718,45 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(latest([older, fallback].into_iter())[0].revision, 3);
+    }
+
+    #[test]
+    fn labeled_superseded_revisions_are_skipped_without_decoding() {
+        let mut old = DynamicObject::new(
+            "sh.helm.release.v1.api.v1",
+            &ApiResource::from_gvk_with_plural(
+                &GroupVersionKind::gvk("", "v1", "Secret"),
+                "secrets",
+            ),
+        )
+        .within("prod");
+        old.metadata.labels = Some(
+            [
+                ("name".into(), "api".into()),
+                ("version".into(), "1".into()),
+            ]
+            .into(),
+        );
+        // Corrupted payload on revision 1 must not even be decoded when revision 2 exists.
+        old.data = json!({
+            "type": RELEASE_TYPE,
+            "data": { "release": "not-valid-base64!!!" }
+        });
+
+        let mut newest = secret(&release_json("api", "prod", 2, "deployed"), true);
+        newest.metadata.labels = Some(
+            [
+                ("name".into(), "api".into()),
+                ("version".into(), "2".into()),
+            ]
+            .into(),
+        );
+
+        let listed = list_from_secrets(&[old, newest]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "api");
+        assert_eq!(listed[0].revision, 2);
+        assert_eq!(listed[0].status, "deployed");
     }
 
     #[cfg(feature = "test-support")]
