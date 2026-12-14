@@ -11,12 +11,17 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, task::JoinSet};
 mod target;
 pub use target::{Resolved, Target, TargetKind};
 pub type ForwardId = u64;
+
+const MAX_CONCURRENT_TUNNELS: usize = 64;
+const ACTIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(3);
+const IDLE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const ROUTE_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub struct Forward {
@@ -30,6 +35,7 @@ pub struct Forward {
     pub failure: Option<String>,
     pub reconnecting: Option<String>,
     route: Resolved,
+    last_resolved: Option<Instant>,
 }
 impl Forward {
     pub fn address(&self) -> String {
@@ -134,6 +140,7 @@ impl Forwards {
             connections: 0,
             failure: None,
             reconnecting: None,
+            last_resolved: route.uid.as_ref().map(|_| Instant::now()),
             route,
         };
         let state = Arc::new(Mutex::new(forward.clone()));
@@ -202,60 +209,175 @@ async fn resolve(target: &Target, client: &kube::Client) -> Result<Resolved> {
             cause: "API request timed out; check the connection and retry.".into(),
         })?
 }
-fn update_route(state: &Mutex<Forward>, result: &Result<Resolved>) {
+async fn resolve_pinned(
+    target: &Target,
+    client: &kube::Client,
+    pinned_uid: Option<&str>,
+) -> Result<Resolved> {
+    let route = resolve(target, client).await?;
+    if target.kind == TargetKind::Pod
+        && let Some(expected) = pinned_uid
+        && route.uid.as_deref() != Some(expected)
+    {
+        return Err(Error::Forward {
+            what: "target Pod was replaced".into(),
+            cause: "The original Pod UID changed. Start a new forward or target a Service or Deployment.".into(),
+        });
+    }
+    Ok(route)
+}
+fn update_route(
+    state: &Mutex<Forward>,
+    result: &Result<Resolved>,
+    pinned_uid: &mut Option<String>,
+) {
     let mut state = state.lock().expect("forward");
     match result {
         Ok(route) => {
+            if state.target.kind == TargetKind::Pod && pinned_uid.is_none() {
+                *pinned_uid = route.uid.clone();
+            }
             if state.route != *route {
                 state.failure = None;
             }
             state.pod = route.pod.clone();
             state.remote_port = route.port;
             state.route = route.clone();
+            state.last_resolved = Some(Instant::now());
             state.reconnecting = None;
         }
         Err(error) => state.reconnecting = Some(error.user_message()),
     }
 }
+fn cached_fresh_route(state: &Mutex<Forward>) -> Option<Resolved> {
+    let state = state.lock().expect("forward");
+    if state.reconnecting.is_none()
+        && !state.route.pod.is_empty()
+        && state
+            .last_resolved
+            .is_some_and(|at| at.elapsed() < ROUTE_CACHE_TTL)
+    {
+        Some(state.route.clone())
+    } else {
+        None
+    }
+}
+async fn resolve_pinned_owned(
+    target: Target,
+    client: kube::Client,
+    expected_uid: Option<String>,
+) -> crate::Result<Resolved> {
+    resolve_pinned(&target, &client, expected_uid.as_deref()).await
+}
+
 async fn accept_loop(
     listener: TcpListener,
     client: kube::Client,
     state: Arc<Mutex<Forward>>,
     connections: Arc<AtomicUsize>,
 ) {
-    let target = state.lock().expect("forward").target.clone();
+    let (target, mut pinned_uid) = {
+        let locked = state.lock().expect("forward");
+        (locked.target.clone(), locked.route.uid.clone())
+    };
     let mut tunnels = JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(3));
+    let mut refresh = tokio::time::interval_at(
+        tokio::time::Instant::now() + ACTIVE_REFRESH_INTERVAL,
+        ACTIVE_REFRESH_INTERVAL,
+    );
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut pending = Box::pin(resolve(&target, &client));
-    let mut resolving = true;
+    let mut pending: Option<
+        std::pin::Pin<Box<dyn std::future::Future<Output = crate::Result<Resolved>> + Send>>,
+    > = None;
     loop {
         tokio::select! {
-            result = &mut pending, if resolving => { update_route(&state, &result); resolving = false; }
-            _ = refresh.tick(), if !resolving => { pending = Box::pin(resolve(&target, &client)); resolving = true; }
+            result = async { pending.as_mut().expect("pending resolve").await }, if pending.is_some() => {
+                pending = None;
+                update_route(&state, &result, &mut pinned_uid);
+            }
+            _ = refresh.tick(), if pending.is_none() => {
+                // Idle listeners with a healthy route relax polling to 5-6s to
+                // avoid unnecessary API load while still detecting replaced Pods.
+                let needs_refresh = connections.load(Ordering::Relaxed) > 0 || {
+                    let locked = state.lock().expect("forward");
+                    locked.reconnecting.is_some()
+                        || locked
+                            .last_resolved
+                            .is_none_or(|at| at.elapsed() >= IDLE_REFRESH_INTERVAL)
+                };
+                if needs_refresh {
+                    pending = Some(Box::pin(resolve_pinned_owned(
+                        target.clone(),
+                        client.clone(),
+                        pinned_uid.clone(),
+                    )));
+                }
+            }
             _ = tunnels.join_next(), if !tunnels.is_empty() => {}
             accepted = listener.accept() => {
                 let Ok((mut socket, _peer)) = accepted else { return; };
-                let (client, target, state, connections) = (client.clone(), target.clone(), state.clone(), connections.clone());
+                if tunnels.len() >= MAX_CONCURRENT_TUNNELS {
+                    tracing::warn!(
+                        target = %target.describe(),
+                        limit = MAX_CONCURRENT_TUNNELS,
+                        "dropping local port-forward connection above concurrency limit"
+                    );
+                    continue;
+                }
+                let (client, target, state, connections, expected_uid) = (
+                    client.clone(),
+                    target.clone(),
+                    state.clone(),
+                    connections.clone(),
+                    pinned_uid.clone(),
+                );
                 tunnels.spawn(async move {
                     connections.fetch_add(1, Ordering::Relaxed);
                     let _guard = Counted(connections);
-                    let result = resolve(&target, &client).await;
-                    update_route(&state, &result);
-                    let Ok(route) = result else { return; };
-                    let api: Api<Pod> = Api::namespaced(client, &target.namespace);
-                    let mut forwarder = match tokio::time::timeout(Duration::from_secs(15), api.portforward(&route.pod, &[route.port])).await {
+                    let mut used_cache = false;
+                    let route = if let Some(cached) = cached_fresh_route(&state) {
+                        used_cache = true;
+                        cached
+                    } else {
+                        let mut uid_slot = expected_uid.clone();
+                        let result = resolve_pinned(&target, &client, uid_slot.as_deref()).await;
+                        update_route(&state, &result, &mut uid_slot);
+                        let Ok(route) = result else { return; };
+                        route
+                    };
+                    let api: Api<Pod> = Api::namespaced(client.clone(), &target.namespace);
+                    let mut attempt = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        api.portforward(&route.pod, &[route.port]),
+                    )
+                    .await;
+                    let mut active_route = route;
+                    // If the cached Pod disappeared between polls, resolve once and retry.
+                    if used_cache && !matches!(attempt, Ok(Ok(_))) {
+                        let mut uid_slot = expected_uid;
+                        let refreshed = resolve_pinned(&target, &client, uid_slot.as_deref()).await;
+                        update_route(&state, &refreshed, &mut uid_slot);
+                        if let Ok(next_route) = refreshed {
+                            active_route = next_route;
+                            attempt = tokio::time::timeout(
+                                Duration::from_secs(15),
+                                api.portforward(&active_route.pod, &[active_route.port]),
+                            )
+                            .await;
+                        }
+                    }
+                    let mut forwarder = match attempt {
                         Ok(Ok(forwarder)) => Tunnel(forwarder),
                         result => {
                             let message = match result { Ok(Err(error)) => crate::Error::from(error).user_message(), Err(_) => "Opening the tunnel timed out.".into(), _ => unreachable!() };
                             state.lock().expect("forward").failure = Some(message); return;
                         }
                     };
-                    let Some(mut tunnel) = forwarder.0.take_stream(route.port) else {
+                    let Some(mut tunnel) = forwarder.0.take_stream(active_route.port) else {
                         state.lock().expect("forward").failure = Some("The Pod did not open the requested port.".into()); return;
                     };
                     state.lock().expect("forward").failure = None;
-                    let remote_error = forwarder.0.take_error(route.port);
+                    let remote_error = forwarder.0.take_error(active_route.port);
                     tokio::select! {
                         result = tokio::io::copy_bidirectional(&mut socket, &mut tunnel) => {
                             if let Err(error) = result { tracing::debug!(%error, "forward connection closed"); }
@@ -302,6 +424,7 @@ mod tests {
                 uid: None,
                 port: remote,
             },
+            last_resolved: None,
             reconnecting: None,
             pod: pod.to_string(),
             remote_port: remote,
