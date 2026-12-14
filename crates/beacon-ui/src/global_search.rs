@@ -1,9 +1,13 @@
 //! Connected-cluster search and persistent navigation favorites.
 use crate::{
-    bridge::Bridge, connections::SharedConnections, copyable_text::copyable_text, settings,
+    bridge::{Bridge, drain_into},
+    connections::SharedConnections,
+    copyable_text::copyable_text,
+    scroll::OverflowScrollbars as _,
+    settings,
 };
 use beacon_kube::{ClusterId, Kind, ObjectRef};
-use futures::{StreamExt as _, stream};
+use futures::{SinkExt as _, StreamExt as _, channel::mpsc, stream};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -130,6 +134,7 @@ impl GlobalSearch {
             _filter: None,
             _subscriptions: vec![input, connections, saved],
         };
+        view.search.read(cx).focus_handle(cx).focus(window, cx);
         view.load(window, cx);
         view
     }
@@ -148,7 +153,7 @@ impl GlobalSearch {
             .values()
             .cloned()
             .collect();
-        let jobs: Vec<_> = sessions
+        let mut jobs: Vec<_> = sessions
             .into_iter()
             .flat_map(|session| {
                 let label = settings::store(cx)
@@ -163,91 +168,103 @@ impl GlobalSearch {
                     .discovery()
                     .kinds()
                     .iter()
-                    .filter(|kind| kind.supports("list"))
+                    .filter(|kind| kind.supports("list") && !is_noisy_search_kind(kind))
                     .map(|kind| (session.clone(), label.clone(), Arc::new(kind.clone())))
                     .collect::<Vec<_>>()
             })
             .collect();
+        // Query core workloads and config kinds first so results stream into the
+        // list immediately instead of waiting behind slow or numerous CRDs.
+        jobs.sort_by_key(|(_, _, kind)| search_kind_priority(kind));
         self.loading = !jobs.is_empty();
         if jobs.is_empty() {
             cx.notify();
             return;
         }
-        let loading = Bridge::global(cx).run_cancellable(async move {
-            let results = stream::iter(jobs.into_iter().map(|(session, label, kind)| async move {
-                beacon_kube::search::objects(&session, &kind)
-                    .await
-                    .map(|objects| {
-                        objects
-                            .into_iter()
-                            .map(|object| {
-                                let labels = object
-                                    .labels
-                                    .into_iter()
-                                    .map(|(key, value)| format!("{key}={value}"))
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
-                                let searchable = format!(
-                                    "{} {} {} {} {} {labels}",
-                                    session.id(),
-                                    label,
-                                    kind.display_name(),
-                                    kind.resource.group,
-                                    object.reference
-                                )
-                                .to_lowercase();
-                                Entry {
-                                    cluster: session.id().clone(),
-                                    label: label.clone(),
-                                    kind: kind.clone(),
-                                    object: object.reference,
-                                    searchable,
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .map_err(|error| {
-                        format!(
-                            "{label} · {}: {}",
-                            kind.display_name(),
-                            error.user_message()
-                        )
-                    })
-            }))
-            .buffer_unordered(4)
-            .collect::<Vec<_>>()
-            .await;
-            let mut entries = Vec::new();
-            let mut errors = Vec::new();
-            for result in results {
-                match result {
-                    Ok(mut objects) => entries.append(&mut objects),
-                    Err(error) => errors.push(error),
+        let (tx, rx) = mpsc::channel::<SearchBatch>(32);
+        let worker = Bridge::global(cx).run_cancellable(async move {
+            let mut tx = tx;
+            let mut stream =
+                stream::iter(jobs.into_iter().map(|(session, label, kind)| async move {
+                    beacon_kube::search::objects(&session, &kind)
+                        .await
+                        .map(|objects| {
+                            objects
+                                .into_iter()
+                                .map(|object| {
+                                    let labels = object
+                                        .labels
+                                        .into_iter()
+                                        .map(|(key, value)| format!("{key}={value}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" ");
+                                    let searchable = format!(
+                                        "{} {} {} {} {} {labels}",
+                                        session.id(),
+                                        label,
+                                        kind.display_name(),
+                                        kind.resource.group,
+                                        object.reference
+                                    )
+                                    .to_lowercase();
+                                    Entry {
+                                        cluster: session.id().clone(),
+                                        label: label.clone(),
+                                        kind: kind.clone(),
+                                        object: object.reference,
+                                        searchable,
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|error| {
+                            format!(
+                                "{label} · {}: {}",
+                                kind.display_name(),
+                                error.user_message()
+                            )
+                        })
+                }))
+                .buffer_unordered(4);
+            while let Some(result) = stream.next().await {
+                if tx.send(SearchBatch::Kind(result)).await.is_err() {
+                    return;
                 }
             }
-            entries.sort_by(|a, b| {
-                a.cluster
-                    .cmp(&b.cluster)
-                    .then(a.kind.resource.kind.cmp(&b.kind.resource.kind))
-                    .then(a.object.cmp(&b.object))
-            });
-            (Arc::new(entries), errors)
+            let _ = tx.send(SearchBatch::Done).await;
         });
-        self._load = Some(cx.spawn_in(window, async move |view, cx| {
-            let answer = loading.result().await;
-            let _ = view.update(cx, |view, cx| {
-                view.loading = false;
-                match answer {
-                    Ok((entries, errors)) => {
-                        view.entries = entries;
-                        view.errors = errors;
+        let mut guard = Some(worker);
+        self._load = Some(drain_into(
+            cx,
+            rx,
+            move |view, message, _, cx| match message {
+                SearchBatch::Kind(Ok(mut batch)) => {
+                    if !batch.is_empty() {
+                        let mut entries = (*view.entries).clone();
+                        entries.append(&mut batch);
+                        entries.sort_by(|a, b| {
+                            a.cluster
+                                .cmp(&b.cluster)
+                                .then(a.kind.resource.kind.cmp(&b.kind.resource.kind))
+                                .then(a.object.cmp(&b.object))
+                        });
+                        view.entries = Arc::new(entries);
+                        view.filter(cx);
                     }
-                    Err(error) => view.errors.push(error.to_string()),
                 }
-                view.filter(cx);
-                cx.notify();
-            });
-        }));
+                SearchBatch::Kind(Err(error)) => {
+                    view.errors.push(error);
+                    cx.notify();
+                }
+                SearchBatch::Done => {
+                    let _ = guard.take();
+                    view.loading = false;
+                    view.filter(cx);
+                    cx.notify();
+                }
+            },
+            window,
+        ));
         cx.notify();
     }
     fn filter(&mut self, cx: &mut Context<Self>) {
@@ -422,20 +439,24 @@ impl Render for GlobalSearch {
             .keys()
             .map(|id| id.to_string())
             .collect();
-        let unavailable: Vec<_> = settings::store(cx)
-            .read(cx)
-            .preferences
-            .favorites
-            .resources
-            .iter()
-            .filter(|favorite| {
-                !self
-                    .entries
-                    .iter()
-                    .any(|entry| entry.favorite() == **favorite)
-            })
-            .cloned()
-            .collect();
+        let unavailable: Vec<_> = if self.page == Page::Favorites {
+            settings::store(cx)
+                .read(cx)
+                .preferences
+                .favorites
+                .resources
+                .iter()
+                .filter(|favorite| {
+                    !self
+                        .entries
+                        .iter()
+                        .any(|entry| entry.favorite() == **favorite)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         v_flex().size_full().min_size_0().bg(cx.theme().background).text_color(cx.theme().foreground)
             .on_action(|_:&crate::app::CloseTab,window,_|window.remove_window())
             .child(TitleBar::new().child(crate::i18n::text("Search & favorites")))
@@ -453,13 +474,56 @@ impl Render for GlobalSearch {
                     .child(Button::new(("remove-unavailable-favorite",index)).small().ghost().label(crate::i18n::text("Remove")).on_click(cx.listener(move|view,_,_,cx| {view.save_error=toggle_resource(remove.clone(),cx).err();cx.notify();})))
             })))
             .when_some(self.save_error.clone(),|view,error|view.child(copyable_text("favorite-save-error",error)))
-            .when(!self.errors.is_empty(),|view|view.child(div().px_4().text_xs().text_color(cx.theme().warning).child(copyable_text("global-search-errors",self.errors.join("\n")))))
+            .when(!self.errors.is_empty(),|view|view.child(div().id("global-search-errors-box").max_h(px(96.)).overflow_y_scrollbar().px_4().text_xs().text_color(cx.theme().warning).child(copyable_text("global-search-errors",self.errors.join("\n")))))
             .child(div().flex_1().min_size_0().when(self.visible.is_empty(),|view|view.child(div().id("global-empty").test_support().p_4().text_sm().text_color(cx.theme().muted_foreground).child(crate::i18n::text(if self.loading {"Searching…"}else if connected.is_empty(){"Connect a cluster to search its resources. Favorites are saved locally."}else{"No resources match. Try a name, kind, namespace or label."}))))
                 .when(!self.visible.is_empty(),|view|view.child(list(self.list.clone(),cx.processor(|view,row,_,cx|view.render_row(row,cx))).size_full())))
     }
 }
+enum SearchBatch {
+    Kind(Result<Vec<Entry>, String>),
+    Done,
+}
+
+fn is_noisy_search_kind(kind: &Kind) -> bool {
+    matches!(
+        (kind.resource.group.as_str(), kind.resource.kind.as_str()),
+        ("" | "events.k8s.io", "Event") | ("coordination.k8s.io", "Lease")
+    )
+}
+
+fn search_kind_priority(kind: &Kind) -> u8 {
+    match (kind.resource.group.as_str(), kind.resource.kind.as_str()) {
+        ("", "Pod" | "Service" | "ConfigMap" | "Secret" | "Namespace" | "Node")
+        | ("apps", "Deployment" | "StatefulSet" | "DaemonSet")
+        | ("networking.k8s.io", "Ingress")
+        | ("batch", "Job" | "CronJob") => 0,
+        ("", _) | ("apps" | "batch" | "networking.k8s.io" | "rbac.authorization.k8s.io", _) => 1,
+        _ => 2,
+    }
+}
+
+#[derive(Default)]
+struct OpenGlobalSearch(Option<(AnyWindowHandle, Entity<GlobalSearch>)>);
+impl Global for OpenGlobalSearch {}
+
 pub(crate) fn open(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<GlobalSearch>)>> {
-    gpui_kit::open_window(
+    if let Some((handle, entity)) = cx
+        .try_global::<OpenGlobalSearch>()
+        .and_then(|state| state.0.clone())
+        && cx.windows().contains(&handle)
+    {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            entity
+                .read(cx)
+                .search
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        return Task::ready(Ok((handle, entity)));
+    }
+    let opened = gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -477,7 +541,15 @@ pub(crate) fn open(cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity
             window.activate_window();
             view
         },
-    )
+    );
+    cx.spawn(async move |cx| {
+        let result = opened.await;
+        if let Ok((handle, entity)) = &result {
+            let pair = (*handle, entity.clone());
+            cx.update(|cx| cx.set_global(OpenGlobalSearch(Some(pair))));
+        }
+        result
+    })
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
