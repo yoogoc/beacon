@@ -594,11 +594,6 @@ impl ClusterSession {
         self.forwards.close(id);
     }
 
-    /// Stops the forwards aimed at a pod that no longer exists.
-    pub fn close_forwards_for(&self, namespace: &str, pod: &str) {
-        self.forwards.close_for_pod(namespace, pod);
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_file_test_program(mut self, program: std::path::PathBuf) -> Self {
         self.files_program = Some(program);
