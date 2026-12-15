@@ -3283,5 +3283,149 @@
   "common.pvc_is_pending": {
     "en": "PVC is pending",
     "zh-CN": "PVC 处于 Pending 状态"
+  },
+  "common.argo_cd": {
+    "en": "Argo CD",
+    "zh-CN": "Argo CD"
+  },
+  "common.managed_by_argo_cd": {
+    "en": "Managed by Argo CD",
+    "zh-CN": "由 Argo CD 管理"
+  },
+  "common.hard_refresh": {
+    "en": "Hard refresh",
+    "zh-CN": "强制刷新"
+  },
+  "common.refreshing": {
+    "en": "Refreshing…",
+    "zh-CN": "刷新中…"
+  },
+  "common.sync_ellipsis": {
+    "en": "Sync…",
+    "zh-CN": "同步…"
+  },
+  "common.syncing": {
+    "en": "Syncing…",
+    "zh-CN": "同步中…"
+  },
+  "common.confirm_sync": {
+    "en": "Confirm sync",
+    "zh-CN": "确认同步"
+  },
+  "common.prune": {
+    "en": "Prune",
+    "zh-CN": "清理多余资源"
+  },
+  "common.dry_run": {
+    "en": "Dry run",
+    "zh-CN": "试运行"
+  },
+  "common.force": {
+    "en": "Force",
+    "zh-CN": "强制"
+  },
+  "common.auto_sync": {
+    "en": "Auto-sync",
+    "zh-CN": "自动同步"
+  },
+  "common.self_heal": {
+    "en": "Self-heal",
+    "zh-CN": "自动修复"
+  },
+  "common.sources": {
+    "en": "Sources",
+    "zh-CN": "来源"
+  },
+  "common.project": {
+    "en": "Project",
+    "zh-CN": "项目"
+  },
+  "common.operation": {
+    "en": "Operation",
+    "zh-CN": "操作状态"
+  },
+  "common.managed_resources": {
+    "en": "Managed resources",
+    "zh-CN": "托管资源"
+  },
+  "common.out_of_sync_unhealthy": {
+    "en": "OutOfSync / Unhealthy",
+    "zh-CN": "未同步 / 异常"
+  },
+  "common.diff": {
+    "en": "Diff",
+    "zh-CN": "对比"
+  },
+  "common.hook": {
+    "en": "Hook",
+    "zh-CN": "Hook"
+  },
+  "common.prune_required": {
+    "en": "Prune required",
+    "zh-CN": "待清理"
+  },
+  "common.refresh_requested": {
+    "en": "Refresh requested.",
+    "zh-CN": "已触发刷新。"
+  },
+  "common.hard_refresh_requested": {
+    "en": "Hard refresh requested.",
+    "zh-CN": "已触发强制刷新。"
+  },
+  "common.sync_started": {
+    "en": "Sync started.",
+    "zh-CN": "已发起同步。"
+  },
+  "common.no_managed_resources_reported": {
+    "en": "No managed resources reported.",
+    "zh-CN": "暂无托管资源。"
+  },
+  "common.all_managed_resources_synced_and_healthy": {
+    "en": "All managed resources are synced and healthy.",
+    "zh-CN": "所有托管资源均已同步且健康。"
+  },
+  "common.all_resources_currently_synced": {
+    "en": "All resources are currently synced.",
+    "zh-CN": "当前所有资源均已同步。"
+  },
+  "common.no_last_applied_configuration": {
+    "en": "No last-applied configuration on this resource to diff against.",
+    "zh-CN": "该资源没有 last-applied 配置注解，无法生成本地对比。"
+  },
+  "common.synced": {
+    "en": "Synced",
+    "zh-CN": "已同步"
+  },
+  "common.out_of_sync": {
+    "en": "OutOfSync",
+    "zh-CN": "未同步"
+  },
+  "common.degraded": {
+    "en": "Degraded",
+    "zh-CN": "降级"
+  },
+  "common.missing": {
+    "en": "Missing",
+    "zh-CN": "缺失"
+  },
+  "common.sync": {
+    "en": "Sync",
+    "zh-CN": "同步"
+  },
+  "common.health": {
+    "en": "Health",
+    "zh-CN": "健康"
+  },
+  "common.generators": {
+    "en": "Generators",
+    "zh-CN": "生成器"
+  },
+  "common.destinations": {
+    "en": "Destinations",
+    "zh-CN": "目标"
+  },
+  "common.description": {
+    "en": "Description",
+    "zh-CN": "描述"
   }
 }

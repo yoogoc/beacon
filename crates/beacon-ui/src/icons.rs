@@ -95,6 +95,9 @@ pub(crate) fn section(grouping: &Section) -> Icon {
         Section::Builtin(Category::Workloads) => {
             Icon::default().data(include_bytes!("../assets/boxes.svg"))
         }
+        Section::Builtin(Category::ArgoCd) => {
+            Icon::new(gpui_kit::assets::IconName::GitCompareArrows)
+        }
         Section::Builtin(Category::ArgoWorkflows) => workflow(),
         Section::Builtin(Category::Config) => Icon::new(IconName::Settings),
         Section::Builtin(Category::Network) => Icon::new(IconName::Network),
@@ -131,6 +134,9 @@ pub(crate) fn workflow() -> Icon {
 }
 
 pub(crate) fn resource(group: &str, kind: &str) -> Icon {
+    if beacon_kube::argocd::rank(group, kind).is_some() {
+        return section(&Section::Builtin(Category::ArgoCd));
+    }
     if beacon_kube::argo::rank(group, kind).is_some() {
         return workflow();
     }

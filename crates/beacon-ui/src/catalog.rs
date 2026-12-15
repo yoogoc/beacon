@@ -28,6 +28,7 @@ use nucleo_matcher::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     Workloads,
+    ArgoCd,
     ArgoWorkflows,
     Config,
     Network,
@@ -41,9 +42,10 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Cluster,
         Self::Workloads,
+        Self::ArgoCd,
         Self::ArgoWorkflows,
         Self::Config,
         Self::Network,
@@ -55,6 +57,7 @@ impl Category {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Workloads => "Workloads",
+            Self::ArgoCd => "Argo CD",
             Self::ArgoWorkflows => "Argo Workflows",
             Self::Config => "Config",
             Self::Network => "Network",
@@ -80,6 +83,9 @@ fn placement(kind: &Kind) -> (Category, u8) {
 
     let group = kind.resource.group.as_str();
     let name = kind.resource.kind.as_str();
+    if let Some(rank) = beacon_kube::argocd::rank(group, name) {
+        return (ArgoCd, rank);
+    }
     if let Some(rank) = beacon_kube::argo::rank(group, name) {
         return (ArgoWorkflows, rank);
     }
@@ -255,8 +261,8 @@ impl Catalog {
             // "other". Only a core-group kind, which has no group to be filed
             // under, falls through to that bucket.
             let (section, label) = match (category, kind.resource.group.as_str()) {
-                (Category::ArgoWorkflows, _) => (
-                    Section::Builtin(Category::ArgoWorkflows),
+                (Category::ArgoCd | Category::ArgoWorkflows, _) => (
+                    Section::Builtin(category),
                     SharedString::from(kind.resource.kind.clone()),
                 ),
                 (Category::Other, "") => (Section::Builtin(Category::Other), qualified.clone()),
@@ -374,7 +380,7 @@ mod tests {
             kind("apps", "Deployment"),
             kind("", "Pod"),
             kind("", "ConfigMap"),
-            kind("argoproj.io", "Application"),
+            kind("cert-manager.io", "Certificate"),
             kind("", "Node"),
             kind("rbac.authorization.k8s.io", "Role"),
             kind("k3s.cattle.io", "Addon"),
@@ -410,15 +416,17 @@ mod tests {
     }
 
     #[test]
-    fn workflows_have_a_dedicated_group_without_reclassifying_argo_cd() {
+    fn workflows_and_argo_cd_have_separate_curated_groups() {
         let mut kinds: Vec<_> = beacon_kube::argo::KINDS
             .iter()
             .rev()
             .map(|name| kind("argoproj.io", name))
             .collect();
         kinds.extend([
-            kind("argoproj.io", "Application"),
+            kind("argoproj.io", "AppProject"),
             kind("argoproj.io", "ApplicationSet"),
+            kind("argoproj.io", "Application"),
+            kind("argoproj.io", "Rollout"),
             kind("example.com", "Workflow"),
         ]);
         let catalog = Catalog::new(&kinds);
@@ -427,11 +435,12 @@ mod tests {
             beacon_kube::argo::KINDS
         );
         assert_eq!(
-            group(&catalog, "argoproj.io"),
-            ["Application", "ApplicationSet"]
+            section(&catalog, Category::ArgoCd),
+            beacon_kube::argocd::KINDS
         );
+        assert_eq!(group(&catalog, "argoproj.io"), ["Rollout"]);
         assert_eq!(group(&catalog, "example.com"), ["Workflow"]);
-        assert_eq!(catalog.search("argoproj", &mut matcher()).len(), 10);
+        assert_eq!(catalog.search("argoproj", &mut matcher()).len(), 12);
         assert!(
             beacon_kube::argo::KINDS[5..]
                 .iter()
@@ -455,7 +464,7 @@ mod tests {
     #[test]
     fn custom_resources_are_filed_under_their_api_group() {
         let catalog = catalog();
-        assert_eq!(group(&catalog, "argoproj.io"), ["Application"]);
+        assert_eq!(group(&catalog, "cert-manager.io"), ["Certificate"]);
         assert_eq!(group(&catalog, "k3s.cattle.io"), ["Addon"]);
         // The old single heading is gone, not merely empty.
         assert!(!headings(&catalog).contains(&"Custom Resources".to_string()));
@@ -469,11 +478,11 @@ mod tests {
         let entry = catalog
             .sections()
             .iter()
-            .find(|(section, _)| section.label() == "argoproj.io")
+            .find(|(section, _)| section.label() == "cert-manager.io")
             .and_then(|(_, entries)| entries.first())
             .expect("the group");
-        assert_eq!(entry.label, "Application");
-        assert_eq!(entry.qualified, "Application (argoproj.io)");
+        assert_eq!(entry.label, "Certificate");
+        assert_eq!(entry.qualified, "Certificate (cert-manager.io)");
     }
 
     /// Curated sections first, in their own order; groups after, by name.
@@ -486,7 +495,7 @@ mod tests {
                 "Workloads",
                 "Config",
                 "Access Control",
-                "argoproj.io",
+                "cert-manager.io",
                 "k3s.cattle.io",
             ]
         );
@@ -513,7 +522,7 @@ mod tests {
     fn discovered_builtin_groups_stay_with_cluster_resources() {
         let catalog = Catalog::new(&[
             kind("flowcontrol.apiserver.k8s.io", "FlowSchema"),
-            kind("argoproj.io", "Application"),
+            kind("cert-manager.io", "Certificate"),
         ]);
         let section = |group: &str| {
             catalog
@@ -525,19 +534,19 @@ mod tests {
                 .is_custom_group()
         };
         assert!(!section("flowcontrol.apiserver.k8s.io"));
-        assert!(section("argoproj.io"));
+        assert!(section("cert-manager.io"));
     }
 
     /// Typing a group is how you get everything that came with it.
     #[test]
     fn search_finds_a_kind_by_its_group() {
-        let found = catalog().search("argoproj", &mut matcher());
+        let found = catalog().search("cert-manager", &mut matcher());
         assert_eq!(
             found
                 .iter()
                 .map(|e| e.label.to_string())
                 .collect::<Vec<_>>(),
-            ["Application (argoproj.io)"],
+            ["Certificate (cert-manager.io)"],
             "a result has no heading above it, so it carries the group"
         );
     }
@@ -575,9 +584,9 @@ mod tests {
     /// `PodTemplate` sitting under a heading that was no longer true.
     #[test]
     fn only_core_kinds_fall_through_to_other() {
-        let catalog = Catalog::new(&[kind("", "Binding"), kind("argoproj.io", "Application")]);
+        let catalog = Catalog::new(&[kind("", "Binding"), kind("cert-manager.io", "Certificate")]);
         assert_eq!(section(&catalog, Category::Other), ["Binding"]);
-        assert_eq!(group(&catalog, "argoproj.io"), ["Application"]);
+        assert_eq!(group(&catalog, "cert-manager.io"), ["Certificate"]);
     }
 
     #[test]

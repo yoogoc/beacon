@@ -37,6 +37,7 @@ use crate::theme::{BeaconTheme as _, Tone};
 use crate::tls::{self, CertificateInfo};
 
 mod argo_panel;
+mod argocd_panel;
 mod certificates;
 mod containers;
 mod data_editors;
@@ -248,6 +249,7 @@ pub struct DetailView {
     argo_runs: ResourceStore,
     argo_runs_listed: bool,
     _argo_runs_task: Option<Task<()>>,
+    argocd: argocd_panel::ArgoCdState,
     resolved_owners: ResolvedOwners,
     owner_sources: Vec<OwnerLink>,
     _owners_task: Option<Task<()>>,
@@ -356,6 +358,7 @@ impl DetailView {
             argo_runs: ResourceStore::new(),
             argo_runs_listed: false,
             _argo_runs_task: None,
+            argocd: argocd_panel::ArgoCdState::default(),
             resolved_owners: BTreeMap::new(),
             owner_sources: Vec::new(),
             _owners_task: None,
@@ -418,6 +421,7 @@ impl DetailView {
         if this.data_visible() {
             this.load_data(window, cx);
         }
+        this.resolve_argocd_owner(cx);
         this.start_clock(cx);
         this
     }
@@ -541,6 +545,7 @@ impl DetailView {
             self.load_argo(cx);
         }
         self.resolve_pod_owners(cx);
+        self.resolve_argocd_owner(cx);
         self.rules = rules;
         cx.notify();
     }
@@ -804,7 +809,12 @@ impl DetailView {
             .pb_4()
             .w_full()
             .min_w_0()
-            .child(self.render_summary(summary, cx));
+            .child(self.render_summary(summary, cx))
+            .children(self.render_argocd_owner(cx));
+        if beacon_kube::argocd::is_application(&self.kind.resource.group, &self.kind.resource.kind)
+        {
+            content = content.child(self.render_argocd_application(cx));
+        }
         if self.kind.resource.group == beacon_kube::argo::GROUP
             && matches!(
                 self.kind.resource.kind.as_str(),

@@ -775,5 +775,13 @@
   "messages.diagnostics_broken_role_ref": {
     "en": "Binding references missing %{role_kind} %{role_name}",
     "zh-CN": "绑定引用的 %{role_kind} %{role_name} 不存在"
+  },
+  "messages.argocd_out_of_sync_summary": {
+    "en": "%{count} resource(s) out of sync or pending prune:",
+    "zh-CN": "%{count} 个资源未同步或待清理："
+  },
+  "messages.argocd_sync_wave": {
+    "en": "Wave %{wave}",
+    "zh-CN": "波次 %{wave}"
   }
 }

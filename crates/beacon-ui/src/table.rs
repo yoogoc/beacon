@@ -2192,7 +2192,7 @@ impl TableDelegate for ResourceTable {
 
         let color = if value.is_missing() {
             cx.theme().muted_foreground
-        } else if definition.header == "Status" {
+        } else if matches!(definition.header.as_str(), "Status" | "Sync" | "Health") {
             cx.theme().tone(status::tone(value.display()))
         } else if definition.header == "Name" {
             cx.theme().foreground

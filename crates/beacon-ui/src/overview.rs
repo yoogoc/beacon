@@ -251,6 +251,17 @@ pub(crate) fn summary(group: &str, kind: &str, object: &DynamicObject, now: Time
         }
         ("", "Secret") => (defaulted(data, "/type", "Opaque").value.unwrap(), false),
         ("", "ConfigMap") => ("ConfigMap".into(), false),
+        ("argoproj.io", "Application") => {
+            if let Some(sync) = at(data, "/status/sync/status").value {
+                hints.push(sync);
+            }
+            (
+                at(data, "/status/health/status")
+                    .value
+                    .unwrap_or_else(|| "Unknown".into()),
+                true,
+            )
+        }
         _ => (
             at(data, "/status/phase")
                 .value
