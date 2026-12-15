@@ -323,6 +323,7 @@ impl TerminalView {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.height,
             ScrollDelta::Lines(delta) => delta.y * 3.,
+            ScrollDelta::Pages(delta) => delta.y * self.term.screen_lines() as f32,
         };
         self.wheel_remainder += delta;
         let lines = self.wheel_remainder.trunc() as i32;

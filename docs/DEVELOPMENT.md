@@ -127,8 +127,10 @@ GPUI 视图在前台线程更新。`beacon-ui/src/bridge.rs` 桥接两个执行�
 
 ## 依赖与打包
 
-Beacon 使用 GPUI Kit 上游提交 [`87be3e5d`](https://github.com/longbridge/gpui-kit/commit/87be3e5d4378743fe1880587c22800a93be1d9f6)，其中包含折叠后的滚动高度修复和加载文档时的初始折叠 API。
-资源表使用上游 DataTable，运行时使用 GPUI Fast 0.1.22。此前 0.1.5 在重定位
+工作区通过 `Cargo.toml` 固定使用 [GPUI Kit 1.0.0](https://crates.io/crates/gpui-kit/1.0.0)，
+关闭默认特性并启用 `gpui-fast`。`Cargo.lock` 将 GPUI Fast 及其平台库锁定为 0.1.23。
+资源表使用上游 DataTable，编辑器保留初始折叠和折叠后的滚动高度修复。
+此前 GPUI Fast 0.1.5 在重定位
 retained paint range 时出现过 `attempt to subtract with overflow`，仅在标签页切换
 时刷新窗口不足以规避。升级后继续保留规避措施：启动日志线程和 GPUI 之前，
 默认设置 `GPUI_VIEW_RETENTION=0`，

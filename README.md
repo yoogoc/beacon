@@ -220,11 +220,11 @@ Configuration paths, proxy behavior, and Prometheus label requirements are cover
 
 ## Development
 
-Beacon uses GPUI Kit 0.13.0 with GPUI Fast 0.1.22, pinned to upstream commit
-`87be3e5d`. Automatic view retention stays disabled by default as a workaround for
-paint-cache overflows observed in earlier GPUI Fast versions; layout and text
-optimizations remain enabled. YAML highlighting and
-initial field folding remain enabled. See the [development guide (中文)](docs/DEVELOPMENT.md#依赖与打包)
+Beacon pins GPUI Kit 1.0.0 from crates.io and uses GPUI Fast 0.1.23.
+Automatic view retention stays disabled by default to avoid paint-cache overflows
+observed in earlier GPUI Fast versions. Layout and text optimizations, YAML
+highlighting and initial field folding remain enabled.
+See the [development guide (中文)](docs/DEVELOPMENT.md#依赖与打包)
 for dependency pins, regression tests, and rendering diagnostics.
 
 ```sh

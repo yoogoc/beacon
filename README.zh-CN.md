@@ -217,8 +217,8 @@ Prometheus 支持 Bearer Token 和四组可编辑查询，保存前可测试指�
 
 ## 开发
 
-Beacon 使用 GPUI Kit 0.13.0 和 GPUI Fast 0.1.22，依赖固定到上游提交 `87be3e5d`。
-为保留旧版本绘制缓存溢出的规避措施，仍默认关闭自动视图复用；
+Beacon 将 crates.io 上的 GPUI Kit 固定为 1.0.0，使用 GPUI Fast 0.1.23。
+为避免旧版 GPUI Fast 出现过的绘制缓存溢出，仍默认关闭自动视图复用。
 布局和文本优化、YAML 高亮与默认字段折叠仍然启用。
 依赖版本、回归测试及渲染排查见 [开发指南](docs/DEVELOPMENT.md#依赖与打包)。
 

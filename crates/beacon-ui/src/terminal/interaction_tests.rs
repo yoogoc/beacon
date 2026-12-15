@@ -381,6 +381,10 @@ fn history_scrolls_searches_and_returns_to_live_output_on_input() {
         window.render_frame(cx);
         assert_eq!(terminal.read(cx).term.grid().display_offset(), 0);
         let before = window.find("terminal-grid").bounds();
+        window.scroll("terminal-grid", ScrollDelta::Pages(point(0., 1.)), cx);
+        assert_eq!(terminal.read(cx).term.grid().display_offset(), rows);
+        window.scroll("terminal-grid", ScrollDelta::Pages(point(0., -1.)), cx);
+        assert_eq!(terminal.read(cx).term.grid().display_offset(), 0);
         window.scroll("terminal-grid", ScrollDelta::Lines(point(0., 4.)), cx);
         assert!(terminal.read(cx).term.grid().display_offset() > 0);
         assert_eq!(window.find("terminal-grid").bounds(), before);
