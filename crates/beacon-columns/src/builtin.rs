@@ -52,6 +52,9 @@ pub fn column_set(group: &str, kind: &str, namespaced: bool) -> Option<ColumnSet
         ("batch", "CronJob") => cron_job(),
         ("networking.k8s.io", "Ingress") => ingress(),
         ("rbac.authorization.k8s.io", "RoleBinding" | "ClusterRoleBinding") => role_binding(),
+        ("argoproj.io", "Application") => argocd_application(),
+        ("argoproj.io", "ApplicationSet") => argocd_application_set(),
+        ("argoproj.io", "AppProject") => argocd_app_project(),
         _ => return None,
     };
 
@@ -580,6 +583,78 @@ fn role_binding() -> Vec<ColumnDef> {
             _ => CellValue::Missing,
         }
     })]
+}
+
+fn argocd_application() -> Vec<ColumnDef> {
+    vec![
+        computed("Sync", 104.0, |cell| {
+            CellValue::from(string(cell.data, &["status", "sync", "status"]))
+        }),
+        computed("Health", 112.0, |cell| {
+            CellValue::from(string(cell.data, &["status", "health", "status"]))
+        }),
+        computed("Project", 110.0, |cell| {
+            CellValue::from(string(cell.data, &["spec", "project"]))
+        }),
+        computed("Revision", 110.0, |cell| {
+            let rev = string(cell.data, &["status", "sync", "revision"]).or_else(|| {
+                at(cell.data, &["status", "sync", "revisions"])
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+            });
+            match rev.filter(|s| !s.is_empty()) {
+                Some(rev) if rev.len() > 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                    CellValue::text(&rev[..7])
+                }
+                Some(rev) => CellValue::text(rev),
+                None => CellValue::Missing,
+            }
+        }),
+        flexible("Destination", 2.0, |cell| {
+            let cluster = string(cell.data, &["spec", "destination", "name"])
+                .or_else(|| string(cell.data, &["spec", "destination", "server"]));
+            let ns = string(cell.data, &["spec", "destination", "namespace"]);
+            match (cluster, ns) {
+                (Some(c), Some(ns)) => CellValue::text(format!("{c} / {ns}")),
+                (Some(c), None) => CellValue::text(c),
+                (None, Some(ns)) => CellValue::text(ns),
+                (None, None) => CellValue::Missing,
+            }
+        }),
+    ]
+}
+
+fn argocd_application_set() -> Vec<ColumnDef> {
+    vec![computed("Generators", 104.0, |cell| {
+        let count = at(cell.data, &["spec", "generators"])
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        CellValue::text(count.to_string())
+    })]
+}
+
+fn argocd_app_project() -> Vec<ColumnDef> {
+    vec![
+        flexible("Description", 2.5, |cell| {
+            CellValue::from(string(cell.data, &["spec", "description"]))
+        }),
+        computed("Sources", 88.0, |cell| {
+            let count = at(cell.data, &["spec", "sourceRepos"])
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            CellValue::text(count.to_string())
+        }),
+        computed("Destinations", 110.0, |cell| {
+            let count = at(cell.data, &["spec", "destinations"])
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            CellValue::text(count.to_string())
+        }),
+    ]
 }
 
 fn namespace() -> Vec<ColumnDef> {
@@ -1274,6 +1349,46 @@ mod tests {
                 })
             ),
             ["*/5 * * * *", "False", "1", "3m"]
+        );
+    }
+
+    #[test]
+    fn argocd_application_columns_show_sync_health_revision_and_destination() {
+        assert_eq!(
+            headers("argoproj.io", "Application", true),
+            [
+                "Name",
+                "Namespace",
+                "Sync",
+                "Health",
+                "Project",
+                "Revision",
+                "Destination",
+                "Age"
+            ]
+        );
+        assert_eq!(
+            row(
+                "argoproj.io",
+                "Application",
+                json!({
+                    "spec": {
+                        "project": "core",
+                        "destination": { "name": "in-cluster", "namespace": "prod" }
+                    },
+                    "status": {
+                        "sync": { "status": "OutOfSync", "revision": "abcdef1234567890" },
+                        "health": { "status": "Healthy" }
+                    }
+                })
+            ),
+            [
+                "OutOfSync",
+                "Healthy",
+                "core",
+                "abcdef1",
+                "in-cluster / prod"
+            ]
         );
     }
 }

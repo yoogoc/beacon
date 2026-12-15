@@ -552,6 +552,26 @@ impl ClusterSession {
         plan.execute(&self.write_client, &resource).await
     }
 
+    /// Triggers an Argo CD normal or hard refresh by patching the Application annotation.
+    pub async fn refresh_argocd_application(
+        self: Arc<Self>,
+        resource: ApiResource,
+        target: crate::ObjectRef,
+        mode: crate::argocd::RefreshMode,
+    ) -> Result<DynamicObject> {
+        crate::argocd::refresh_application(&self.write_client, &resource, &target, mode).await
+    }
+
+    /// Triggers an Argo CD Sync operation by patching `.operation.sync` on the Application.
+    pub async fn sync_argocd_application(
+        self: Arc<Self>,
+        resource: ApiResource,
+        target: crate::ObjectRef,
+        options: crate::argocd::SyncOptions,
+    ) -> Result<DynamicObject> {
+        crate::argocd::sync_application(&self.write_client, &resource, &target, &options).await
+    }
+
     /// Opens a port forward. `local_port` of 0 asks for any free port.
     ///
     /// The forward belongs to the session, so it survives navigating away from

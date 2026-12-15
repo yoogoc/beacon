@@ -356,6 +356,9 @@ async fn serve(
         "workflowtemplates" => "WorkflowTemplate",
         "clusterworkflowtemplates" => "ClusterWorkflowTemplate",
         "cronworkflows" => "CronWorkflow",
+        "applications" => "Application",
+        "applicationsets" => "ApplicationSet",
+        "appprojects" => "AppProject",
         _ => "Unknown",
     };
     let selector = query
