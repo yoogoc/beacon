@@ -45,6 +45,7 @@ use crate::prompt::{Ask, Prompt, PromptEvent};
 use crate::table::ResourceTable;
 use crate::theme::{BeaconTheme as _, Tone};
 
+mod diagnostics;
 mod forwards;
 mod list_settings;
 mod picker_search;
@@ -82,6 +83,7 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(10);
 pub enum Mode {
     Overview,
     Objects,
+    Diagnostics,
     Releases,
     Forwards,
 }
@@ -91,6 +93,7 @@ impl Mode {
         match self {
             Self::Overview => "Overview",
             Self::Objects => "Objects",
+            Self::Diagnostics => "Diagnostics",
             Self::Releases => "Helm Releases",
             Self::Forwards => "Port Forwards",
         }
@@ -168,8 +171,8 @@ pub struct ClusterView {
     /// table itself spans multiple or all namespaces.
     detail_rules: Option<(Option<String>, Arc<Rules>)>,
     _detail_rules: Option<Task<()>>,
-    /// An owner jump waits for the target kind's initial list before selecting.
-    pending_reveal: Option<ObjectRef>,
+    /// An owner or diagnostic jump waits for the target kind's initial list before selecting.
+    pending_reveal: Option<(ObjectRef, DetailTab)>,
     /// Kept across selections so that closing and reopening the panel does not
     /// reset the split the user dragged.
     split: Entity<ResizableState>,
@@ -194,6 +197,8 @@ pub struct ClusterView {
     resource_exporting: bool,
     bulk_restart: Option<Entity<crate::bulk_restart::BulkRestart>>,
     mode: Mode,
+    diagnostics: diagnostics::DiagnosticsState,
+    diagnostics_filter: diagnostics::DiagnosticsFilter,
     releases: Releases,
     overview: Option<Entity<crate::cluster_overview::OverviewView>>,
 
@@ -218,6 +223,7 @@ pub struct ClusterView {
     _rules: Option<Task<()>>,
     _metrics: Task<()>,
     forward_dialog: Option<Entity<crate::forward_dialog::ForwardDialog>>,
+    _diagnostics: Option<Task<()>>,
     _releases: Option<Task<()>>,
     _clock: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -236,6 +242,7 @@ pub(crate) struct ResourceRequested {
     pub scope: BTreeSet<String>,
     pub new_tab: bool,
     pub target: Option<ObjectRef>,
+    pub tab: Option<DetailTab>,
 }
 
 impl EventEmitter<ResourceRequested> for ClusterView {}
@@ -247,6 +254,7 @@ impl From<&OwnerRequested> for ResourceRequested {
             scope: event.target.namespace.iter().cloned().collect(),
             new_tab: false,
             target: Some(event.target.clone()),
+            tab: None,
         }
     }
 }
@@ -413,6 +421,8 @@ impl ClusterView {
             resource_exporting: false,
             bulk_restart: None,
             mode: Mode::Objects,
+            diagnostics: diagnostics::DiagnosticsState::Unopened,
+            diagnostics_filter: diagnostics::DiagnosticsFilter::default(),
             releases: Releases::Unopened,
             overview: None,
             visible: true,
@@ -428,6 +438,7 @@ impl ClusterView {
             _rules: None,
             _metrics: Task::ready(()),
             forward_dialog: None,
+            _diagnostics: None,
             _releases: None,
             _clock: Task::ready(()),
             _subscriptions: Vec::new(),
@@ -785,6 +796,7 @@ impl ClusterView {
                         scope: BTreeSet::new(),
                         new_tab: false,
                         target: event.target.clone(),
+                        tab: None,
                     });
                 },
             ));
@@ -808,6 +820,9 @@ impl ClusterView {
             self.watch_objects(window, cx);
         }
         self.sync_timers(window, cx);
+        if mode == Mode::Diagnostics {
+            self.scan_diagnostics(false, window, cx);
+        }
         if mode == Mode::Releases {
             self.load_releases(window, cx);
         }
@@ -903,6 +918,7 @@ impl ClusterView {
                             scope: target.namespace.iter().cloned().collect(),
                             new_tab: false,
                             target: Some(target.clone()),
+                            tab: None,
                         });
                     }
                     cx.notify();
@@ -954,6 +970,7 @@ impl ClusterView {
                             scope: target.namespace.iter().cloned().collect(),
                             new_tab: false,
                             target: Some(target.clone()),
+                            tab: None,
                         });
                     }
                     cx.notify();
@@ -1005,6 +1022,7 @@ impl ClusterView {
                             scope: target.namespace.iter().cloned().collect(),
                             new_tab: false,
                             target: Some(target.clone()),
+                            tab: None,
                         });
                     }
                     cx.notify();
@@ -1077,6 +1095,7 @@ impl ClusterView {
                             scope: event.target.namespace.iter().cloned().collect(),
                             new_tab: false,
                             target: Some(event.target.clone()),
+                            tab: None,
                         });
                         cx.notify();
                     })
@@ -1418,6 +1437,7 @@ impl ClusterView {
             scope: self.scoped_to.clone(),
             new_tab,
             target: None,
+            tab: None,
         });
     }
 
@@ -1489,8 +1509,14 @@ impl ClusterView {
         tracing::info!(namespaces = ?scope, "scoping");
         self.pending_reveal = None;
         self.scoped_to = scope;
-        self.watch_objects(window, cx);
-        self.load_columns(window, cx);
+        if self.mode == Mode::Diagnostics {
+            self.scan_diagnostics(false, window, cx);
+        } else if self.mode == Mode::Releases {
+            self.load_releases(window, cx);
+        } else {
+            self.watch_objects(window, cx);
+            self.load_columns(window, cx);
+        }
         self.sync_timers(window, cx);
         // Permissions are per namespace, so the answer for the last scope says
         // nothing about this one.
@@ -1512,22 +1538,33 @@ impl ClusterView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reveal_target(target, DetailTab::Overview, window, cx);
+    }
+
+    pub(crate) fn reveal_target(
+        &mut self,
+        target: ObjectRef,
+        tab: DetailTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(namespace) = &target.namespace {
             self.rescope(BTreeSet::from([namespace.clone()]), window, cx);
         }
         self.clear_filter(window, cx);
-        self.pending_reveal = Some(target);
+        self.pending_reveal = Some((target, tab));
         let listed = !self.table.read(cx).delegate().is_loading();
         self.reveal_pending(listed, window, cx);
     }
 
     fn reveal_pending(&mut self, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.pending_reveal.clone() else {
+        let Some((target, tab)) = self.pending_reveal.clone() else {
             return;
         };
         if self.table.read(cx).delegate().row_of(&target).is_some() {
             self.pending_reveal = None;
-            self.reveal(&target, window, cx);
+            self.clear_filter(window, cx);
+            self.open_target(&target, tab, window, cx);
         } else if listed {
             self.pending_reveal = None;
             self.outcome = Some(Outcome::Failed(
@@ -2040,11 +2077,16 @@ impl Render for ClusterView {
         let table = match self.mode {
             Mode::Overview => unreachable!("Overview has its own content"),
             Mode::Objects => table,
+            Mode::Diagnostics => self.render_diagnostics(cx),
             Mode::Releases => self.render_releases(cx),
             Mode::Forwards => self.render_forwards(cx),
         };
 
-        let body = match self.detail.clone() {
+        let body = match self
+            .detail
+            .clone()
+            .filter(|_| self.mode != Mode::Diagnostics)
+        {
             None => table,
             Some(detail) => h_resizable("detail-split")
                 .with_state(&self.split)

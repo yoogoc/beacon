@@ -723,5 +723,57 @@
   "messages.diff_removed": {
     "en": "−%{count} removed",
     "zh-CN": "−%{count} 删除"
+  },
+  "messages.diagnostics_skipped_forbidden": {
+    "en": "Skipped due to permissions: %{kinds}",
+    "zh-CN": "因权限不足已跳过：%{kinds}"
+  },
+  "messages.diagnostics_skipped_failed": {
+    "en": "Could not scan: %{kinds}",
+    "zh-CN": "未能扫描：%{kinds}"
+  },
+  "messages.diagnostics_missing_config_ref": {
+    "en": "Missing %{kind} %{name}",
+    "zh-CN": "缺少 %{kind} %{name}"
+  },
+  "messages.diagnostics_missing_config_key": {
+    "en": "Missing key %{key} in %{kind} %{name}",
+    "zh-CN": "%{kind} %{name} 缺少键 %{key}"
+  },
+  "messages.diagnostics_ingress_missing_service": {
+    "en": "Ingress references missing Service %{service}",
+    "zh-CN": "Ingress 引用的 Service %{service} 不存在"
+  },
+  "messages.diagnostics_ingress_port_mismatch": {
+    "en": "Ingress port %{port} does not match Service %{service}",
+    "zh-CN": "Ingress 端口 %{port} 与 Service %{service} 不匹配"
+  },
+  "messages.diagnostics_ingress_missing_tls": {
+    "en": "Ingress references missing TLS Secret %{secret}",
+    "zh-CN": "Ingress 引用的 TLS Secret %{secret} 不存在"
+  },
+  "messages.diagnostics_pod_container_problem": {
+    "en": "Container %{container} is in %{reason}",
+    "zh-CN": "容器 %{container} 处于 %{reason}"
+  },
+  "messages.diagnostics_pod_pending": {
+    "en": "Pod is pending (%{reason})",
+    "zh-CN": "Pod 处于 Pending（%{reason}）"
+  },
+  "messages.diagnostics_workload_unavailable": {
+    "en": "Replicas unavailable (%{ready}/%{desired} ready)",
+    "zh-CN": "副本未就绪（%{ready}/%{desired} 就绪）"
+  },
+  "messages.diagnostics_pvc_missing_sc": {
+    "en": "PVC references missing StorageClass %{storage_class}",
+    "zh-CN": "PVC 引用的 StorageClass %{storage_class} 不存在"
+  },
+  "messages.diagnostics_missing_sa": {
+    "en": "Missing ServiceAccount %{service_account}",
+    "zh-CN": "缺少 ServiceAccount %{service_account}"
+  },
+  "messages.diagnostics_broken_role_ref": {
+    "en": "Binding references missing %{role_kind} %{role_name}",
+    "zh-CN": "绑定引用的 %{role_kind} %{role_name} 不存在"
   }
 }

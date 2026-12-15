@@ -535,6 +535,7 @@ impl ClusterView {
         let (shown, total) = self.counts(cx);
         let loading = match self.mode {
             Mode::Objects => self.table.read(cx).delegate().is_loading(),
+            Mode::Diagnostics => self.diagnostics_scanning(),
             Mode::Releases => matches!(self.releases, Releases::Unopened | Releases::Loading),
             _ => false,
         };
@@ -549,6 +550,10 @@ impl ClusterView {
                 ],
             )
             .to_string(),
+            Mode::Diagnostics => self
+                .filtered_diagnostics_count()
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
             Mode::Releases => match &self.releases {
                 Releases::Ready(items) => items.len().to_string(),
                 _ => String::new(),
@@ -621,16 +626,20 @@ impl ClusterView {
                                 .child(crate::i18n::text(self.mode.label())),
                         )
                     })
-                    .children(self.kind.as_ref().filter(|kind| kind.namespaced).map(|_| {
-                        self.render_namespace_picker(
-                            if layout == Layout::Overflow {
-                                Layout::Minimal
-                            } else {
-                                Layout::Compact
-                            },
-                            cx,
-                        )
-                    }))
+                    .children(
+                        (self.mode == Mode::Diagnostics
+                            || self.kind.as_ref().is_some_and(|kind| kind.namespaced))
+                        .then(|| {
+                            self.render_namespace_picker(
+                                if layout == Layout::Overflow {
+                                    Layout::Minimal
+                                } else {
+                                    Layout::Compact
+                                },
+                                cx,
+                            )
+                        }),
+                    )
                     .when(loading || !count.is_empty(), |header| {
                         header.child(
                             h_flex()

@@ -567,6 +567,11 @@ impl DetailView {
         }
     }
 
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(crate) fn active_tab(&self) -> DetailTab {
+        self.tab
+    }
+
     pub(crate) fn select(&mut self, tab: DetailTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.contains(&tab) {
             return;

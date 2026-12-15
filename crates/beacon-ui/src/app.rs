@@ -1114,7 +1114,10 @@ impl BeaconApp {
                 if let Some(target) = &event.target
                     && let Some(view) = app.cluster()
                 {
-                    view.update(cx, |view, cx| view.reveal_owner(target.clone(), window, cx));
+                    let tab = event.tab.unwrap_or(crate::detail::DetailTab::Overview);
+                    view.update(cx, |view, cx| {
+                        view.reveal_target(target.clone(), tab, window, cx)
+                    });
                 } else if from_overview && let Some(view) = app.cluster() {
                     view.update(cx, |view, cx| view.set_namespace(None, window, cx));
                 }

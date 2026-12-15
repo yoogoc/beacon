@@ -164,7 +164,12 @@ fn tab_titles_preserve_the_destination_through_connection_states() {
                 assert_eq!(app.tab_title(&tab, cx), "ValidatingAdmissionPolicyBinding");
                 tab.initial_kind = None;
                 assert_eq!(app.tab_title(&tab, cx), "Cluster");
-                for mode in [Mode::Overview, Mode::Releases, Mode::Forwards] {
+                for mode in [
+                    Mode::Overview,
+                    Mode::Diagnostics,
+                    Mode::Releases,
+                    Mode::Forwards,
+                ] {
                     tab.initial_mode = mode;
                     assert_eq!(app.tab_title(&tab, cx), mode.label());
                 }

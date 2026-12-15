@@ -58,13 +58,13 @@ impl ClusterView {
             .partition(|(_, _, _, custom, _)| !custom);
 
         let mode = self.mode;
-        let tools = [Mode::Releases, Mode::Forwards].map(|item| {
-            SidebarMenuItem::new(item.label())
-                .icon(Icon::new(if item == Mode::Releases {
-                    IconName::Inbox
-                } else {
-                    IconName::Network
-                }))
+        let tools = [Mode::Diagnostics, Mode::Releases, Mode::Forwards].map(|item| {
+            SidebarMenuItem::new(crate::i18n::text(item.label()))
+                .icon(match item {
+                    Mode::Diagnostics => Icon::new(gpui_kit::assets::IconName::Activity),
+                    Mode::Releases => Icon::new(IconName::Inbox),
+                    _ => Icon::new(IconName::Network),
+                })
                 .active(mode == item)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.show_mode(item, window, cx);
@@ -173,7 +173,10 @@ impl ClusterView {
             SidebarMenuItem::new(crate::i18n::text("Cluster tools"))
                 .icon(crate::icons::tools())
                 .click_to_toggle(true)
-                .default_open(matches!(mode, Mode::Releases | Mode::Forwards))
+                .default_open(matches!(
+                    mode,
+                    Mode::Diagnostics | Mode::Releases | Mode::Forwards
+                ))
                 .children(tools),
         );
         items

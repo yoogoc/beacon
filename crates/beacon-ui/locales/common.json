@@ -3235,5 +3235,53 @@
   "common.yours_removed": {
     "en": "yours: (removed)",
     "zh-CN": "你的更改：（已移除）"
+  },
+  "common.diagnostics": {
+    "en": "Diagnostics",
+    "zh-CN": "诊断"
+  },
+  "common.rescan": {
+    "en": "Rescan",
+    "zh-CN": "重新扫描"
+  },
+  "common.scanning": {
+    "en": "Scanning…",
+    "zh-CN": "扫描中…"
+  },
+  "common.scanning_cluster_health": {
+    "en": "Scanning cluster health…",
+    "zh-CN": "正在扫描集群健康状态…"
+  },
+  "common.no_issues_found_in_this_scope": {
+    "en": "No issues found in this scope.",
+    "zh-CN": "当前范围内未发现异常。"
+  },
+  "common.no_issues_found_in_accessible_resources": {
+    "en": "No issues found in accessible resources.",
+    "zh-CN": "当前有权限访问的资源中未发现异常。"
+  },
+  "common.no_findings_match_the_selected_filters": {
+    "en": "No findings match the selected filters.",
+    "zh-CN": "没有符合当前筛选条件的诊断项。"
+  },
+  "common.critical": {
+    "en": "Critical",
+    "zh-CN": "严重"
+  },
+  "common.workload": {
+    "en": "Workload",
+    "zh-CN": "工作负载"
+  },
+  "common.rbac": {
+    "en": "RBAC",
+    "zh-CN": "RBAC"
+  },
+  "common.service_has_no_ready_endpoints": {
+    "en": "Service has no ready endpoints",
+    "zh-CN": "Service 没有就绪的端点"
+  },
+  "common.pvc_is_pending": {
+    "en": "PVC is pending",
+    "zh-CN": "PVC 处于 Pending 状态"
   }
 }
