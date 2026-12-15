@@ -13,6 +13,7 @@ pub mod config_refs;
 pub mod connection;
 pub mod data;
 pub mod debug;
+pub mod diagnostics;
 pub mod discovery;
 pub mod edit;
 pub mod error;

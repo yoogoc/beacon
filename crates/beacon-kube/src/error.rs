@@ -59,6 +59,10 @@ impl Error {
         matches!(self, Self::Api(kube::Error::Api(status)) if status.code == 404)
     }
 
+    pub fn is_forbidden(&self) -> bool {
+        matches!(self, Self::Api(kube::Error::Api(status)) if status.code == 403)
+    }
+
     pub fn connect(context: &ClusterId, source: &(dyn std::error::Error + 'static)) -> Self {
         Self::Connect {
             context: context.to_string(),

@@ -372,6 +372,47 @@ impl Registry {
         self.lock_watches().len()
     }
 
+    /// Snapshots an already-listed, healthy watch without hitting the API server.
+    /// When a namespaced snapshot is requested with no selectors and a healthy
+    /// cluster-wide watch for that resource already exists, filters its store.
+    pub(crate) fn cached_objects(&self, key: &WatchKey) -> Option<Vec<Arc<DynamicObject>>> {
+        let watches = self.lock_watches();
+        let healthy = |handle: &WatchHandle| {
+            handle.progress.listed.load(Ordering::Acquire)
+                && handle
+                    .progress
+                    .last_error
+                    .lock()
+                    .expect("watch lock")
+                    .is_none()
+        };
+        if let Some(handle) = watches.get(key)
+            && healthy(handle)
+        {
+            let store = lock(&handle.store);
+            return Some(store.iter().map(|(_, obj)| obj.clone()).collect());
+        }
+        if let Some(namespace) = &key.namespace
+            && key.labels.is_none()
+            && key.fields.is_none()
+        {
+            let all_key = WatchKey::all(key.resource.clone());
+            if let Some(handle) = watches.get(&all_key)
+                && healthy(handle)
+            {
+                let store = lock(&handle.store);
+                return Some(
+                    store
+                        .iter()
+                        .filter(|(_, obj)| obj.metadata.namespace.as_deref() == Some(namespace))
+                        .map(|(_, obj)| obj.clone())
+                        .collect(),
+                );
+            }
+        }
+        None
+    }
+
     pub(crate) fn summaries(&self) -> Vec<WatchSummary> {
         let mut summaries: Vec<_> = self
             .lock_watches()

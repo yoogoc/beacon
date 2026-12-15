@@ -895,6 +895,11 @@ impl ClusterSession {
         crate::watch::snapshot(self.client.clone(), key).await
     }
 
+    /// Returns a snapshot from an already-listed, healthy watch when available.
+    pub fn cached_objects(&self, key: &WatchKey) -> Option<Vec<Arc<DynamicObject>>> {
+        self.registry.cached_objects(key)
+    }
+
     /// The `additionalPrinterColumns` a kind publishes for itself.
     ///
     /// Read from the CRD the first time a kind is opened and remembered after
