@@ -80,7 +80,7 @@ fn installation_requires_review_and_confirmation_and_refreshes_release_history()
         .open_test_window(|cx| {
             let session = session.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut view = crate::cluster::ClusterView::new(
                         session.clone(),

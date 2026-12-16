@@ -3254,6 +3254,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_platform",
+ "gpui_platform_web",
 ]
 
 [[package]]
@@ -3263,6 +3264,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7bf6f23ad9a0092be888e41ae8d9b7f4eba4d269353c0e26490ed9e4aba0a874"
 dependencies = [
  "anyhow",
+ "gpui",
  "gpui-fast",
  "log",
  "reqwest",

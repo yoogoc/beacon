@@ -2306,7 +2306,7 @@ mod rendering_tests {
 
     #[::core::prelude::v1::test]
     fn horizontal_scrollbar_reveals_offscreen_columns_and_tracks_window_resizes() {
-        for retained in [false, true] {
+        for &retained in crate::feature_test_support::RETENTION_MODES {
             let cx = &mut support::context();
             let (window, view) = cx.open_test_window(|cx| {
                 gpui_kit::open_window(
@@ -2319,7 +2319,7 @@ mod rendering_tests {
                     },
                     cx,
                     move |window, cx| {
-                        window.set_view_retention(retained);
+                        crate::feature_test_support::set_view_retention(window, retained);
                         let state = cx.new(|cx| {
                             let mut delegate = ResourceTable::new(ColumnSet {
                                 columns: (0..5)
@@ -2411,7 +2411,7 @@ mod rendering_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     let state = cx.new(|cx| {
                         let mut delegate = ResourceTable::new(ColumnSet::for_kind(
                             "networking.k8s.io",

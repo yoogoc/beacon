@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     // GPUI Fast 0.1.5 underflowed while rebasing retained paint ranges.
     // Preserve the supported fallback across upgrades for every window.
     // An explicit value remains available for renderer diagnostics.
-    if std::env::var_os("GPUI_VIEW_RETENTION").is_none() {
+    if GPUI_FAST && std::env::var_os("GPUI_VIEW_RETENTION").is_none() {
         // SAFETY: main has not started the logging worker, GPUI or Tokio yet.
         unsafe { std::env::set_var("GPUI_VIEW_RETENTION", "0") };
     }
@@ -37,7 +37,8 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         target = std::env::consts::OS,
-        retained_views = std::env::var("GPUI_VIEW_RETENTION").map_or(true, |value| value != "0"),
+        retained_views =
+            GPUI_FAST && std::env::var("GPUI_VIEW_RETENTION").map_or(true, |value| value != "0"),
         "starting beacon"
     );
 

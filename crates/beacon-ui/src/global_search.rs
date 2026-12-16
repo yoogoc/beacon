@@ -633,7 +633,7 @@ mod tests {
         });
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| GlobalSearch::new(window, cx))
             })
         });
@@ -752,7 +752,7 @@ mod tests {
         support::workspace(cx, directory.path());
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| GlobalSearch::new(window, cx))
             })
         });

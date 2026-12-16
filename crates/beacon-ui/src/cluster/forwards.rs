@@ -167,7 +167,7 @@ mod tests {
         let (window, view) = cx.open_test_window(|cx| {
             let session = session.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,

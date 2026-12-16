@@ -38,7 +38,7 @@ fn duplicate_tab_menu_copies_the_clicked_tab_next_to_it_with_independent_filters
         let session = session.clone();
         let filters = table.view_filters();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
                 app.connections.update(cx, |state, _| {
@@ -139,7 +139,7 @@ fn duplicate_tab_stays_in_the_source_pane_and_keeps_overview_or_disconnected_sta
     let (window, app) = cx.open_test_window(|cx| {
         let session = session.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
                 app.connections.update(cx, |state, _| {

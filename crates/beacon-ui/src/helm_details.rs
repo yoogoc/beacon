@@ -178,7 +178,7 @@ fn open_window(
         cx,
         move |window, cx| {
             #[cfg(all(test, feature = "ui-tests"))]
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             crate::i18n::window_title(&title, window, cx);
             window.activate_window();
             cx.new(|cx| HelmDetails::new(session, identity, window, cx))

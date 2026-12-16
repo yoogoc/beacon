@@ -762,7 +762,7 @@ mod integration_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     let view = cx.new(|cx| {
                         ClusterView::new(
                             session,
@@ -849,7 +849,7 @@ mod integration_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         ClusterView::new(
                             session,
@@ -924,7 +924,7 @@ mod integration_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     let view = cx.new(|cx| {
                         ClusterView::new(
                             session,
@@ -1151,7 +1151,7 @@ mod integration_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         ClusterView::new(
                             session,
@@ -1267,7 +1267,7 @@ mod integration_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         ClusterView::new(
                             session,

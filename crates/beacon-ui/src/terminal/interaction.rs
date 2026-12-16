@@ -322,7 +322,14 @@ impl TerminalView {
     pub(super) fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32() / self.metrics.height,
+            // GPUI 0.3 multiplies wheel detents by WHEEL_PAGESCROLL (u32::MAX)
+            // even for page mode. A single Win32 wheel tick is 1/120 of a detent.
+            #[cfg(windows)]
+            ScrollDelta::Lines(delta) if delta.y.abs() >= u32::MAX as f32 / 120. => {
+                delta.y / u32::MAX as f32 * self.term.screen_lines() as f32
+            }
             ScrollDelta::Lines(delta) => delta.y * 3.,
+            #[cfg(not(windows))]
             ScrollDelta::Pages(delta) => delta.y * self.term.screen_lines() as f32,
         };
         self.wheel_remainder += delta;

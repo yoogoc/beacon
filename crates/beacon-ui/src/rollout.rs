@@ -401,7 +401,7 @@ mod integration_tests {
             support::fixture(cx, "rollout-fixture", vec![deployment.clone(), set]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     RolloutView::new(
                         session,

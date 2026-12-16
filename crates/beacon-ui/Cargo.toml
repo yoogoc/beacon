@@ -14,7 +14,6 @@ alacritty_terminal.workspace = true
 beacon-columns.workspace = true
 beacon-kube.workspace = true
 beacon-updater.workspace = true
-gpui-kit.workspace = true
 nucleo-matcher.workspace = true
 anyhow.workspace = true
 futures.workspace = true
@@ -38,6 +37,12 @@ url.workspace = true
 rust-i18n = "4.2.2"
 sys-locale = "0.3.2"
 roxmltree = "=0.21.1"
+
+[target.'cfg(windows)'.dependencies]
+gpui-kit = { workspace = true, features = ["gpui-pre"] }
+
+[target.'cfg(not(windows))'.dependencies]
+gpui-kit = { workspace = true, features = ["gpui-fast", "x11"] }
 
 [build-dependencies]
 serde_json.workspace = true

@@ -18,11 +18,16 @@ app-store = ["beacon-ui/app-store", "beacon-updater/app-store"]
 beacon-kube.workspace = true
 beacon-ui.workspace = true
 beacon-updater.workspace = true
-gpui-kit.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui-kit = { workspace = true, features = ["gpui-pre"] }
+
+[target.'cfg(not(windows))'.dependencies]
+gpui-kit = { workspace = true, features = ["gpui-fast", "x11"] }
 
 [build-dependencies]
 embed-resource = "3.0.11"

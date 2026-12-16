@@ -43,7 +43,7 @@ fn open_sized(
             },
             cx,
             move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut view = TerminalView::new(
                         session,
@@ -381,9 +381,13 @@ fn history_scrolls_searches_and_returns_to_live_output_on_input() {
         window.render_frame(cx);
         assert_eq!(terminal.read(cx).term.grid().display_offset(), 0);
         let before = window.find("terminal-grid").bounds();
-        window.scroll("terminal-grid", ScrollDelta::Pages(point(0., 1.)), cx);
+        #[cfg(windows)]
+        let pages = |y: f32| ScrollDelta::Lines(point(0., y * u32::MAX as f32));
+        #[cfg(not(windows))]
+        let pages = |y| ScrollDelta::Pages(point(0., y));
+        window.scroll("terminal-grid", pages(1.), cx);
         assert_eq!(terminal.read(cx).term.grid().display_offset(), rows);
-        window.scroll("terminal-grid", ScrollDelta::Pages(point(0., -1.)), cx);
+        window.scroll("terminal-grid", pages(-1.), cx);
         assert_eq!(terminal.read(cx).term.grid().display_offset(), 0);
         window.scroll("terminal-grid", ScrollDelta::Lines(point(0., 4.)), cx);
         assert!(terminal.read(cx).term.grid().display_offset() > 0);

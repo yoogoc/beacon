@@ -1071,7 +1071,7 @@ mod integration_tests {
 
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| DetailView::new(session, app_kind, app_obj, None, window, cx))
             })
         });
@@ -1175,7 +1175,7 @@ mod integration_tests {
 
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| DetailView::new(session, deploy_kind, deploy_obj, None, window, cx))
             })
         });

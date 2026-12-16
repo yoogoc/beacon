@@ -134,7 +134,7 @@ fn open_window(
         cx,
         move |window, cx| {
             #[cfg(all(test, feature = "ui-tests"))]
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             let view = cx.new(|cx| TransferView::new(source, selections, window, cx));
             crate::i18n::window_title("Resource transfer", window, cx);
             let weak = view.downgrade();

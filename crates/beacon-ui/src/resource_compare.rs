@@ -174,7 +174,7 @@ fn comparison_window(
         move |window, cx| {
             // Mirror Beacon's default non-retained rendering in the test platform.
             #[cfg(all(test, feature = "ui-tests"))]
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             let view = comparison_view(left, kind, object, target, window, cx);
             crate::i18n::window_title(view.read(cx).title.clone(), window, cx);
             window.activate_window();

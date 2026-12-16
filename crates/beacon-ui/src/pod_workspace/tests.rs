@@ -30,7 +30,7 @@ fn retains_sessions_and_reuses_exact_pod_identity_in_split_view() {
     let (handle, workspace) = cx.open_test_window(|cx| {
         let a = a.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
                 view.refresh(objects.clone(), None, cx);
@@ -103,7 +103,7 @@ fn search_pause_and_filters_are_independent_and_switching_does_not_reconnect() {
             },
             cx,
             move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut view = PodWorkspace::new(session, window, cx);
                     view.refresh(objects, None, cx);
@@ -217,7 +217,7 @@ fn pod_picker_search_enter_and_last_session_close() {
     );
     let (handle, workspace) = cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
                 view.refresh(objects, None, cx);
@@ -274,7 +274,7 @@ fn closing_an_executing_session_can_be_cancelled_without_losing_other_tabs() {
     );
     let (handle, workspace) = cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut view = PodWorkspace::new(session, window, cx);
                 view.open(a, None, PodToolTab::Logs, window, cx);

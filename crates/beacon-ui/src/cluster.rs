@@ -2372,7 +2372,7 @@ mod integration_tests {
         let (handle, view) = cx.open_test_window(|cx| {
             let pods = pods.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
@@ -2440,7 +2440,7 @@ mod integration_tests {
         let (fixture, session) = support::fixture(cx, "node-menu-fixture", vec![node.clone()]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
@@ -2522,7 +2522,7 @@ mod integration_tests {
             support::fixture(cx, "job-actions-row-fixture", vec![cron.clone()]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
@@ -2649,7 +2649,7 @@ mod integration_tests {
             support::fixture(cx, "actions-fixture", vec![pod("alpha"), pod("beta")]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,
@@ -2744,7 +2744,7 @@ mod integration_tests {
         let (fixture, session) = support::fixture(cx, "argo-row-actions", vec![run.clone()]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ClusterView::new(
                         session,

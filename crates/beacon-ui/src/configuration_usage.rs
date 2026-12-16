@@ -535,7 +535,7 @@ pub(crate) fn open(
         cx,
         move |window, cx| {
             #[cfg(all(test, feature = "ui-tests"))]
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             crate::i18n::window_title(&title, window, cx);
             let view = cx.new(|cx| ConfigurationUsageView::new(session, kind, object, window, cx));
             cx.new(|_| UsageWindow { view, title })
@@ -593,7 +593,7 @@ mod integration_tests {
             support::fixture(cx, "used-by", vec![config.clone(), pod("missing")]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ConfigurationUsageView::new(
                         session,
@@ -668,7 +668,7 @@ mod integration_tests {
         fixture.deny("secrets");
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ConfigurationUsageView::new(
                         session,
@@ -725,7 +725,7 @@ mod integration_tests {
             support::fixture(cx, "usage-entry", vec![config.clone(), pod("present")]);
         let (window, detail) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut view = DetailView::new(
                         session.clone(),
@@ -755,7 +755,7 @@ mod integration_tests {
         });
         let (delete_window, prompt) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     Prompt::new(
                         Ask {

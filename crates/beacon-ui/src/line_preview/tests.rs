@@ -191,7 +191,7 @@ fn open_with_delay(
             },
             cx,
             |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|_| Pane { preview: child })
             },
         )

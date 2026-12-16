@@ -21,7 +21,7 @@ fn window_state_restores_maximization_and_saves_only_the_main_window_at_shutdown
             // TestWindow does not implement native maximization; use a windowed
             // window here to exercise real bounds observers and the quit handler.
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| BeaconApp::new(window, cx))
             })
         })
@@ -29,7 +29,7 @@ fn window_state_restores_maximization_and_saves_only_the_main_window_at_shutdown
     let detached = cx
         .open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| BeaconApp::new_workspace(false, window, cx))
             })
         })

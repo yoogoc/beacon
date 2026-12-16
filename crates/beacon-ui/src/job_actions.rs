@@ -355,7 +355,7 @@ mod integration_tests {
     ) -> (AnyWindowHandle, Entity<JobActions>) {
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     JobActions::new(
                         session,
@@ -460,7 +460,7 @@ mod integration_tests {
         let (fixture, session) = support::fixture(cx, "rerun-job-ui", vec![original.clone()]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     JobActions::new(
                         session,

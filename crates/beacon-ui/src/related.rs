@@ -462,7 +462,7 @@ mod rendering_tests {
         });
         let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 let table = cx.new(|cx| {
                     crate::i18n::table(
                         ResourceTable::new(columns("", "Pod")).without_selection(),

@@ -192,7 +192,7 @@ fn clicking_the_release_list_opens_an_independent_details_window() {
     let origin = cx
         .open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut view = crate::cluster::ClusterView::new(
                         session, None, None, None, false, window, cx,

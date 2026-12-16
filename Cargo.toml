@@ -18,7 +18,7 @@ beacon-updater = { path = "crates/beacon-updater" }
 
 # UI. gpui-kit pins the matching GPUI release and re-exports gpui, gpui-base,
 # gpui-component and the default icon assets, so the UI lists one dependency.
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "tree-sitter-yaml", "tree-sitter-toml", "tree-sitter-bash", "tree-sitter-html"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["component", "assets", "tree-sitter-yaml", "tree-sitter-toml", "tree-sitter-bash", "tree-sitter-html"] }
 
 # Kubernetes. Default features already give us client + rustls-tls + ring;
 # rustls matters because it keeps the three CI targets free of an OpenSSL

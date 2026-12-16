@@ -596,7 +596,7 @@ mod tests {
             cx.update(|cx| assert_eq!(store(cx).read(cx).generation, generation + 1));
         }
         cx.update_window(window, |_, window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             window.render_frame(cx);
             window.click("settings-appearance", cx);
             store(cx).update(cx, |view, cx| {

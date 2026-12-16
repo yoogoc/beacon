@@ -18,7 +18,7 @@ fn forward_review_checks_ports_conflicts_then_starts_and_persists_without_automa
     let (window, view) = cx.open_test_window(|cx| {
         let session = session.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 ForwardDialog::new(
                     session,
@@ -123,7 +123,7 @@ fn denied_forward_target_is_explained_before_opening_a_listener() {
     let (window, view) = cx.open_test_window(|cx| {
         let session = session.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 ForwardDialog::new(
                     session,

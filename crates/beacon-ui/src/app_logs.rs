@@ -546,7 +546,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         let mut view = AppLogs::new(directory.path().to_owned(), window, cx);
                         view.desktop_scrollbars = true;

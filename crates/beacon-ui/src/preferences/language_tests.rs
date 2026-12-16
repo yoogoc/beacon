@@ -18,7 +18,7 @@ fn window(
             },
             cx,
             move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 let view = cx.new(|cx| PreferencesView::new(target, window, cx));
                 crate::i18n::window_title(view.read(cx).title(), window, cx);
                 view
@@ -46,7 +46,7 @@ fn language_menu_updates_existing_windows_and_keeps_drafts_connections_and_layou
     let active = session.clone();
     let (main, cluster) = cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 crate::cluster::ClusterView::new(
                     session,

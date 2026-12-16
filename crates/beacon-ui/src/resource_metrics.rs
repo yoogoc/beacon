@@ -833,7 +833,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         ResourceMetricsView::new(
                             session,
@@ -945,7 +945,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         crate::detail::DetailView::new(
                             session,
@@ -998,7 +998,7 @@ mod tests {
         );
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ResourceMetricsView::new(
                         session,
@@ -1049,7 +1049,7 @@ mod tests {
         });
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     ResourceMetricsView::new(
                         session,

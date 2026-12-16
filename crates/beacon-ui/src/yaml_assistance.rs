@@ -606,7 +606,7 @@ mod tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     let editor = cx.new(|cx| {
                         EditorState::new(window, cx)
                             .language("yaml")

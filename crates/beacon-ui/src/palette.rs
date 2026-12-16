@@ -651,7 +651,7 @@ mod tests {
         support::workspace(cx, directory.path());
         let (window, palette) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| super::Palette::new(window, cx))
             })
         });

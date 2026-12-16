@@ -1561,7 +1561,7 @@ mod rendering_tests {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
         });
@@ -1618,7 +1618,7 @@ mod rendering_tests {
         let object = Arc::new(serde_json::from_value(object).unwrap());
         let (handle, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
         });
@@ -1678,7 +1678,7 @@ mod rendering_tests {
         let (_fixture, session) = support::fixture(cx, "history", vec![object.clone()]);
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 let object = Arc::new(serde_json::from_value(object).unwrap());
                 cx.new(|cx| PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx))
             })
@@ -1748,7 +1748,7 @@ mod rendering_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx)
                     })
@@ -1775,7 +1775,7 @@ mod rendering_tests {
             let display = view.log_display.borrow();
             (display.rows[0].id, display.rows[1].id)
         });
-        for retained in [false, true] {
+        for &retained in crate::feature_test_support::RETENTION_MODES {
             for wrapped in [false, true] {
                 view.update(cx, |view, cx| {
                     view.log_wrap = wrapped;
@@ -1784,7 +1784,7 @@ mod rendering_tests {
                 });
                 let before = cx
                     .update_window(window, |_, window, cx| {
-                        window.set_view_retention(retained);
+                        crate::feature_test_support::set_view_retention(window, retained);
                         window.render_frame(cx);
                         assert!(window.try_find("structured-log-toolbar").is_none());
                         assert!(window.try_find("log-inspector").is_none());
@@ -1885,7 +1885,7 @@ mod rendering_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         PodToolsView::new(session, object, None, PodToolTab::Logs, window, cx)
                     })
@@ -1972,7 +1972,7 @@ mod rendering_tests {
         });
         let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 let mut logs = LogBuffer::new();
                 logs.extend([
                     "ERROR ".repeat(30),
@@ -2076,7 +2076,7 @@ mod rendering_tests {
         });
         let (window, pane) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 let mut logs = LogBuffer::new();
                 logs.extend((0..5000).map(|index| format!("line {index}")));
                 let mut display = crate::pod_logs::Display::default();

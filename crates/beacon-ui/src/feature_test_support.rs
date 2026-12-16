@@ -6,6 +6,19 @@ use gpui_kit::*;
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 
+// Standard GPUI draws every view each frame. Only Fast can replay retained views.
+pub(crate) const RETENTION_MODES: &[bool] = if GPUI_FAST { &[false, true] } else { &[false] };
+
+pub(crate) fn set_view_retention(window: &mut Window, enabled: bool) {
+    #[cfg(not(windows))]
+    window.set_view_retention(enabled);
+    #[cfg(windows)]
+    {
+        let _ = window;
+        assert!(!enabled, "standard GPUI has no view retention");
+    }
+}
+
 pub(crate) fn workspace(cx: &TestAppContext, directory: &std::path::Path) {
     cx.update(|cx| {
         crate::app::init(directory.join("logs"), cx);
@@ -57,7 +70,7 @@ impl OpenTestWindow for TestAppContext {
 pub(crate) fn window(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            set_view_retention(window, false);
             cx.new(|_| Empty)
         })
     })

@@ -587,7 +587,7 @@ mod tests {
     use crate::feature_test_support::OpenTestWindow as _;
     fn pane(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Pane>) {
         let (window, pane) = cx.open_test_window(|cx| gpui_kit::open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(900.))))), ..Default::default() }, cx, |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             let display: Rc<RefCell<Display>> = Rc::default();
             let search = cx.new(|cx| InputState::new(window, cx));
             let controls = LogWorkbench::new(display.clone(), search, window, cx);

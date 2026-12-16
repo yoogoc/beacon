@@ -2080,7 +2080,7 @@ mod rendering_tests {
         let window = cx
             .open_test_window(|cx| {
                 gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| BeaconApp::new(window, cx))
                 })
             })
@@ -2206,7 +2206,7 @@ mod rendering_tests {
         let (window, app) = cx.open_test_window(|cx| {
             let session = session.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
                     app.connections.update(cx, |state, _| {
@@ -2340,7 +2340,7 @@ mod rendering_tests {
             .map(|_| {
                 cx.open_test_window(|cx| {
                     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                        window.set_view_retention(false);
+                        crate::feature_test_support::set_view_retention(window, false);
                         cx.new(|cx| BeaconApp::new(window, cx))
                     })
                 })
@@ -2442,7 +2442,7 @@ mod rendering_tests {
         let window = cx
             .open_test_window(|cx| {
                 gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|_| MenuProbe)
                 })
             })
@@ -2485,7 +2485,7 @@ mod rendering_tests {
         support::workspace(cx, directory.path());
         let (window, app) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
                     app.contexts = Ok(Contexts::default());
@@ -2543,7 +2543,7 @@ mod rendering_tests {
         let (window, app) = cx.open_test_window(|cx| {
             let session = session.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
                     app.contexts = Ok(Contexts::default());
@@ -2598,7 +2598,7 @@ mod rendering_tests {
         support::workspace(cx, directory.path());
         let (window, _) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
                     app.contexts = Ok(Contexts::default());
@@ -2655,7 +2655,7 @@ mod file_workspace_tests {
             let session = session.clone();
             let object = object.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     let mut app = BeaconApp::new(window, cx);
                     app.contexts = Ok(Contexts::default());

@@ -207,7 +207,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn scrollbar_drags_preserve_identity_and_position_across_renders() {
-        for retained in [false, true] {
+        for &retained in crate::feature_test_support::RETENTION_MODES {
             for supplied in [false, true] {
                 let cx = &mut crate::feature_test_support::context();
                 let (window, view) = cx.open_test_window(|cx| {
@@ -221,7 +221,7 @@ mod tests {
                         },
                         cx,
                         move |window, cx| {
-                            window.set_view_retention(retained);
+                            crate::feature_test_support::set_view_retention(window, retained);
                             cx.new(|_| OverflowView {
                                 handle: ScrollHandle::new(),
                                 supplied,

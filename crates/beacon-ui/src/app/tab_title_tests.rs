@@ -29,7 +29,7 @@ fn retry_from_a_failed_tab_reuses_an_available_session() {
     let (window, app) = cx.open_test_window(|cx| {
         let session = session.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
                 app.open(session.id().clone(), window, cx);
@@ -84,7 +84,7 @@ fn a_disconnected_tab_reconnects_in_place_and_only_cancels_after_confirmation() 
         });
         let cluster = cluster.clone();
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
                 app.disconnect(&cluster, window, cx);
@@ -197,7 +197,7 @@ fn tab_titles_expand_without_wrapping_and_overflow_stays_scrollable() {
     support::workspace(cx, directory.path());
     let (window, app) = cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut app = BeaconApp::new(window, cx);
                 app.contexts = Ok(Contexts::default());

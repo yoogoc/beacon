@@ -2103,7 +2103,7 @@ mod update_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| {
                         let mut view = PreferencesView::new(None, window, cx);
                         view.section = Section::Updates;
@@ -2178,7 +2178,7 @@ mod update_tests {
         });
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| PreferencesView::new(None, window, cx))
             })
         });
@@ -2414,7 +2414,7 @@ mod update_tests {
         setup(cx, directory.path());
         let (window, view) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| PreferencesView::new(None, window, cx))
             })
         });
@@ -2478,7 +2478,7 @@ mod update_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| PreferencesView::new(Some(id), window, cx))
                 },
             )
@@ -2589,7 +2589,7 @@ mod update_tests {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|cx| PreferencesView::new(None, window, cx))
                 },
             )

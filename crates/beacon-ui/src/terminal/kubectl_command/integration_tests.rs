@@ -20,7 +20,7 @@ fn open(
             },
             cx,
             move |window, cx| {
-                window.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(window, false);
                 cx.new(|cx| {
                     TerminalView::new(
                         session,

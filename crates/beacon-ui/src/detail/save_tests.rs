@@ -14,7 +14,7 @@ fn open(
     let object = Arc::new(serde_json::from_value(object()).unwrap());
     let (window, view) = cx.open_test_window(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            window.set_view_retention(false);
+            crate::feature_test_support::set_view_retention(window, false);
             cx.new(|cx| {
                 let mut view = DetailView::new(
                     session,

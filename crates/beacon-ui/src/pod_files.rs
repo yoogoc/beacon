@@ -1025,7 +1025,7 @@ mod integration_tests {
                 },
                 cx,
                 |w, cx| {
-                    w.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(w, false);
                     let view = cx.new(|cx| FilesView::new(session, object, w, cx));
                     cx.new(|_| Pane {
                         view,
@@ -1494,7 +1494,7 @@ mod readonly_tests {
         let (window, view) = cx.open_test_window(|cx| {
             let session = session.clone();
             gpui_kit::open_window(WindowOptions::default(), cx, move |w, cx| {
-                w.set_view_retention(false);
+                crate::feature_test_support::set_view_retention(w, false);
                 cx.new(|cx| FilesView::new(session.clone(), object, w, cx))
             })
         });

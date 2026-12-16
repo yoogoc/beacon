@@ -317,7 +317,7 @@ mod tests {
             let (window, controls) = cx.open_test_window(|cx| {
                 Theme::change(theme, None, cx);
                 gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                    window.set_view_retention(false);
+                    crate::feature_test_support::set_view_retention(window, false);
                     cx.new(|_| Controls {
                         checked: false,
                         choice: 0,

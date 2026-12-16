@@ -352,6 +352,7 @@ mod rendering_tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[::core::prelude::v1::test]
     fn nested_pod_table_survives_tab_switches_and_live_updates() {
         exercise_pod_table(true);
@@ -370,7 +371,7 @@ mod rendering_tests {
         });
         let (window, tabs) = cx.open_test_window(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                window.set_view_retention(retained_views);
+                crate::feature_test_support::set_view_retention(window, retained_views);
                 let table = cx.new(|cx| {
                     crate::i18n::table(
                         ResourceTable::new(columns()).without_selection(),
@@ -401,9 +402,13 @@ mod rendering_tests {
         let table = tabs.read_with(cx, |tabs, cx| tabs.pane.read(cx).table.clone());
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
-                assert_eq!(window.view_retention(), retained_views);
-                window.reset_layout_stats();
+                #[cfg(not(windows))]
+                {
+                    assert_eq!(window.view_retention(), retained_views);
+                    window.reset_layout_stats();
+                }
                 window.draw(cx).clear(cx);
+                #[cfg(not(windows))]
                 if !retained_views {
                     assert_eq!(window.layout_stats().views_reused, 0);
                 }
