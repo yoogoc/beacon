@@ -395,18 +395,25 @@ impl DetailView {
         let open = self.header.open;
         let from = self.header.from;
         let target_opacity = if open { 1. } else { 0. };
+        // Let the full name size the row, even when the toolbar covers it.
+        // An ellipsized text layout loses the source offsets needed for selection.
         let identity = v_flex()
             .id("detail-header-identity")
+            .focusable()
             .test_support()
-            .absolute()
-            .inset_0()
+            .relative()
+            .w_full()
+            .min_h(px(40.))
             .justify_center()
             .gap_1()
             .min_w_0()
             .child(
                 div()
+                    .id("detail-name-label")
+                    .test_support()
                     .min_w_0()
-                    .truncate()
+                    .whitespace_normal()
+                    .cursor_text()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SelectableText::new("detail-name", self.target.name.clone())),
@@ -414,7 +421,8 @@ impl DetailView {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .whitespace_normal()
+                    .cursor_text()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(SelectableText::new("detail-subtitle", subtitle)),
@@ -486,8 +494,10 @@ impl DetailView {
                             }),
                     )
                     .accessibility_label(crate::i18n::text("Resource actions"))
-                    .on_mouse_move(cx.listener(|view, _, _, cx| {
-                        view.set_header_open(true, cx);
+                    .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                        if event.pressed_button.is_none() {
+                            view.set_header_open(true, cx);
+                        }
                     }))
                     .on_click(cx.listener(|view, _, _, cx| view.set_header_open(true, cx))),
             )
@@ -496,7 +506,6 @@ impl DetailView {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .h(px(40.))
                     .overflow_hidden()
                     .child(identity)
                     .child(toolbar),

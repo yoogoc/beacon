@@ -135,6 +135,47 @@ fn pod() -> Value {
     json!({"apiVersion":"v1","kind":"Pod","metadata":{"name":"header-pod","namespace":"default","uid":"header-pod","resourceVersion":"1"},"spec":{"containers":[{"name":"app","image":"busybox","ports":[{"containerPort":8080}]}]},"status":{"phase":"Running"}})
 }
 
+#[::core::prelude::v1::test]
+fn long_resource_names_can_be_selected_and_copied_across_visual_lines() {
+    use gpui_kit::base::TextSelection;
+    let cx = &mut support::context();
+    let mut object = pod();
+    let name = "workflow-staging-1794735000-daily-import-sftp-download-4030123456";
+    object["metadata"]["name"] = json!(name);
+    let (_directory, _fixture, window, _view, _) =
+        open(cx, object, support::kind("", "Pod", "pods"), 720.);
+    cx.update_window(window, |_, window, cx| {
+        let label = window.find("detail-name-label").bounds();
+        assert!(
+            label.size.height > px(30.),
+            "expected a wrapped name: {label:?}"
+        );
+        let start = point(label.left() + px(1.), label.top() + px(9.));
+        window.drag(start, start + point(px(60.), px(0.)), cx);
+        let prefix = TextSelection::selected_text(window, cx);
+        assert!(!prefix.is_empty() && name.starts_with(&prefix) && prefix != name);
+        window.drag(start, label.bottom_right() - point(px(1.), px(9.)), cx);
+        assert_eq!(TextSelection::selected_text(window, cx), name);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            cx,
+        );
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(name)
+        );
+        let row = window.find("detail-header-row").bounds();
+        window.hover("detail-resource-icon", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("detail-header-row").bounds(), row);
+    })
+    .unwrap();
+}
+
 #[track_caller]
 fn header_is_open(cx: &mut TestAppContext, window: AnyWindowHandle, open: bool) {
     // Let deferred hover updates run between frames, as in a real window.
