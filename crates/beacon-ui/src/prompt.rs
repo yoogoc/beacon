@@ -9,10 +9,11 @@
 //! the button says, and a confirmation for everything is a confirmation for
 //! nothing.
 
-use crate::scroll::OverflowScrollbars as _;
 use beacon_kube::{ObjectRef, Operation};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -91,6 +92,7 @@ impl EventEmitter<PromptEvent> for Prompt {}
 pub struct Prompt {
     ask: Ask,
     replicas: Entity<InputState>,
+    targets_scroll: ScrollHandle,
     usage: bool,
 }
 
@@ -109,6 +111,7 @@ impl Prompt {
         Self {
             ask,
             replicas,
+            targets_scroll: ScrollHandle::new(),
             usage: false,
         }
     }
@@ -192,6 +195,7 @@ impl Prompt {
         let muted = cx.theme().muted_foreground;
         let header = h_flex()
             .w_full()
+            .flex_shrink_0()
             .px_3()
             .py_1p5()
             .gap_2()
@@ -207,7 +211,10 @@ impl Prompt {
 
         let rows = targets.iter().enumerate().map(|(index, target)| {
             h_flex()
+                .id(("delete-target-row", index))
+                .test_support()
                 .w_full()
+                .flex_shrink_0()
                 .px_3()
                 .py_2()
                 .gap_2()
@@ -249,19 +256,25 @@ impl Prompt {
         Some(
             v_flex()
                 .w_full()
+                .min_h_0()
+                .relative()
                 .rounded_md()
                 .border_1()
                 .border_color(border)
                 .overflow_hidden()
                 .child(header)
                 .child(
-                    div()
+                    v_flex()
                         .id("delete-target-table")
+                        .test_support()
                         .w_full()
+                        .min_h_0()
                         .max_h(px(280.))
-                        .overflow_y_scrollbar()
-                        .child(v_flex().children(rows)),
+                        .overflow_y_scroll()
+                        .track_scroll(&self.targets_scroll)
+                        .children(rows),
                 )
+                .child(Scrollbar::vertical(&self.targets_scroll).mode(ScrollbarMode::Always))
                 .into_any_element(),
         )
     }
@@ -277,11 +290,10 @@ impl Render for Prompt {
         let ready = self.resolve(cx).is_some();
 
         v_flex()
-            .w(px(if self.ask.bulk_targets.is_some() {
-                600.
-            } else {
-                460.
-            }))
+            .w(px(460.))
+            .when(self.ask.bulk_targets.is_some(), |dialog| {
+                dialog.w(px(600.)).max_w_full().max_h_full()
+            })
             .p_4()
             .gap_3()
             .rounded_lg()

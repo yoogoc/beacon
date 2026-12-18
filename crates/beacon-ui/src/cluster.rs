@@ -2153,6 +2153,7 @@ impl Render for ClusterView {
                 div()
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2235,6 +2236,104 @@ mod integration_tests {
     use crate::feature_test_support::OpenTestWindow as _;
     use gpui_kit::test::TestWindowExt as _;
     use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn bulk_delete_scrolls_to_the_last_pod_without_moving_the_table_behind_it() {
+        let cx = &mut support::context();
+        let directory = tempfile::tempdir().unwrap();
+        support::workspace(cx, directory.path());
+        let pods = (0..31)
+            .map(|i| {
+                let name = format!("long-workflow-name-1234567890-sftp-processing-step-{i:02}");
+                json!({"apiVersion":"v1","kind":"Pod","metadata":{
+                    "namespace":"default","uid":name,"name":name,"resourceVersion":"1"
+                }})
+            })
+            .collect();
+        let (fixture, session) = support::fixture(cx, "delete-scroll", pods);
+        let (handle, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                support::set_view_retention(window, false);
+                cx.new(|cx| {
+                    ClusterView::new(
+                        session,
+                        Some("default".into()),
+                        Some(Arc::new(support::kind("", "Pod", "pods"))),
+                        None,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            })
+        });
+        support::settle(cx, |cx| {
+            view.read_with(cx, |view, cx| {
+                view.counts(cx).0 == 31 && view.rules.is_some()
+            })
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.table.update(cx, |table, cx| {
+                    table.delegate_mut().toggle_all_visible();
+                    cx.notify();
+                });
+                view.start_delete_selected(window, cx);
+            });
+            window.render_frame(cx);
+            let table = &view.read(cx).table.read(cx).vertical_scroll_handle;
+            let background = table.0.borrow().base_handle.clone();
+            let initial_offset = background.offset();
+            let viewport = window.find("delete-target-table").bounds();
+            let confirm = window.find("confirm").bounds();
+            let first = ("delete-target-row", 0usize);
+            let start = window.find(first).bounds();
+            window.scroll(
+                "delete-target-table",
+                ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                cx,
+            );
+            assert!(window.find(first).bounds().top() < start.top());
+            window.scroll(
+                "delete-target-table",
+                ScrollDelta::Lines(point(0., -200.)),
+                cx,
+            );
+            let last = window.find(("delete-target-row", 30usize));
+            assert!(
+                last.visible(),
+                "last row {:?}, viewport {viewport:?}",
+                last.bounds()
+            );
+            assert!(last.bounds().bottom() <= viewport.bottom() + px(1.));
+            window.scroll(
+                "delete-target-table",
+                ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                cx,
+            );
+            assert_eq!(background.offset(), initial_offset);
+            let x = viewport.right() - gpui_kit::component::scroll::Scrollbar::width() / 2.;
+            window.drag(
+                point(x, viewport.bottom() - px(12.)),
+                point(x, viewport.top()),
+                cx,
+            );
+            assert_eq!(window.find(first).bounds(), start);
+            assert_eq!(window.find("delete-target-table").bounds(), viewport);
+            assert_eq!(window.find("confirm").bounds(), confirm);
+            window.click("cancel", cx);
+        })
+        .unwrap();
+        assert!(view.read_with(cx, |view, _| view.prompt.is_none()));
+        assert!(
+            fixture
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(line, _)| !line.starts_with("DELETE "))
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn pod_list_resolves_and_opens_owners_without_opening_the_pod_row() {
