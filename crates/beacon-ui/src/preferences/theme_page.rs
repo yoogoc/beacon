@@ -658,7 +658,8 @@ impl PreferencesView {
                 t.controls.dirty = false;
                 t.appearance = preferences.appearance;
             }
-            self.dirty = self.proxy.read(cx).ok().flatten() != Some(preferences.proxy);
+            self.dirty = self.proxy.read(cx).ok().flatten() != Some(preferences.proxy)
+                || matches!(&self.page, Page::Application(t) if t.app_icon != preferences.app_icon);
             self.refresh_theme_preview(cx);
             self.sync_theme_pickers(window, cx);
             Ok::<_, String>(())

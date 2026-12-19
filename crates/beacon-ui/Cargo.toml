@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-app-store = ["beacon-updater/app-store", "dep:objc2", "dep:objc2-foundation"]
+app-store = ["beacon-updater/app-store"]
 ui-tests = ["gpui-kit/test-support", "beacon-kube/test-support"]
 
 [dependencies]
@@ -37,9 +37,17 @@ url.workspace = true
 rust-i18n = "4.2.2"
 sys-locale = "0.3.2"
 roxmltree = "=0.21.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 gpui-kit = { workspace = true, features = ["gpui-pre"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 
 [target.'cfg(not(windows))'.dependencies]
 gpui-kit = { workspace = true, features = ["gpui-fast", "x11"] }
@@ -48,5 +56,6 @@ gpui-kit = { workspace = true, features = ["gpui-fast", "x11"] }
 serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6.3", optional = true }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"], optional = true }
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }

@@ -1,5 +1,41 @@
 {
   "_version": 2,
+  "settings.app_icon": {
+    "en": "App icon",
+    "zh-CN": "应用图标"
+  },
+  "settings.icon_original": {
+    "en": "Original",
+    "zh-CN": "原版"
+  },
+  "settings.icon_dusk": {
+    "en": "Dusk",
+    "zh-CN": "暮色灯塔"
+  },
+  "settings.icon_tide": {
+    "en": "Tide",
+    "zh-CN": "潮汐舵轮"
+  },
+  "settings.icon_sunrise": {
+    "en": "Sunrise",
+    "zh-CN": "晨光领航员"
+  },
+  "settings.choose_image": {
+    "en": "Choose image…",
+    "zh-CN": "选择图片…"
+  },
+  "settings.remove_custom_icon": {
+    "en": "Remove custom icon",
+    "zh-CN": "移除自定义图标"
+  },
+  "settings.invalid_app_icon": {
+    "en": "Choose a PNG, JPEG, WebP or ICO image up to 8 MB and 4096 × 4096 pixels.",
+    "zh-CN": "请选择 PNG、JPEG、WebP 或 ICO 图片，文件不超过 8 MB，尺寸不超过 4096 × 4096 像素。"
+  },
+  "settings.image_picker_error": {
+    "en": "Could not open the image picker.",
+    "zh-CN": "无法打开图片选择窗口。"
+  },
   "settings.language_description": {
     "en": "Changes apply immediately to all windows and menus.",
     "zh-CN": "切换后立即应用于所有窗口和菜单。"

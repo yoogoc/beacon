@@ -1925,7 +1925,19 @@ impl BeaconApp {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Beacon"))
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .child(
+                                    img(crate::settings::store(cx)
+                                        .read(cx)
+                                        .preferences
+                                        .app_icon
+                                        .image())
+                                    .size_5(),
+                                )
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Beacon")),
+                        )
                         .when(!cfg!(target_os = "macos"), |bar| {
                             bar.child(application_menu())
                         }),

@@ -888,11 +888,14 @@ dependencies = [
  "directories",
  "futures",
  "gpui-kit",
+ "image",
  "jiff 0.2.37",
  "lsp-types",
  "nucleo-matcher",
  "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "regex",
  "roxmltree 0.21.1",
  "rust-i18n",
@@ -908,6 +911,8 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-yaml",
  "url",
+ "windows-sys 0.61.2",
+ "x11rb",
  "x509-parser",
 ]
 

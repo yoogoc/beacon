@@ -174,6 +174,7 @@ pub(crate) struct ClusterSettings {
 pub(crate) struct Preferences {
     pub language: crate::i18n::Language,
     pub appearance: Appearance,
+    pub app_icon: crate::app_icon::Settings,
     pub context_display: ContextDisplay,
     pub container_layout: ContainerLayout,
     pub themes: BTreeMap<String, CustomTheme>,
@@ -263,6 +264,7 @@ pub(crate) fn init(cx: &mut App) {
     });
     cx.set_global(Store(state));
     crate::i18n::init(store(cx).read(cx).preferences.language, cx);
+    crate::app_icon::init(cx);
     apply(None, cx);
 }
 fn read(directory: &Path) -> Result<Preferences, String> {
@@ -271,10 +273,11 @@ fn read(directory: &Path) -> Result<Preferences, String> {
         return Ok(Preferences::default());
     }
     let data = std::fs::read(path).map_err(|_| "Could not read saved preferences.".to_string())?;
-    let preferences: Preferences = serde_json::from_slice(&data).map_err(|_| {
+    let mut preferences: Preferences = serde_json::from_slice(&data).map_err(|_| {
         "Saved preferences are invalid. The original file has been preserved.".to_string()
     })?;
     preferences.validate()?;
+    preferences.app_icon.restore(directory);
     Ok(preferences)
 }
 pub(crate) fn save(
@@ -285,14 +288,26 @@ pub(crate) fn save(
     preferences.validate()?;
     let state = store(cx);
     let directory = state.read(cx).directory.clone();
+    let previous = state.read(cx).preferences.app_icon.clone();
+    let icon_changed = previous != preferences.app_icon;
     // Persist before updating the live settings, so failed writes never look saved.
+    if icon_changed {
+        preferences.app_icon.persist(&directory, &previous)?;
+    }
     write(&directory, &preferences)?;
+    preferences
+        .app_icon
+        .remove_superseded_copy(&directory, &previous);
     state.update(cx, |state, cx| {
+        state._debounced_save = None;
         state.preferences = preferences;
         state.load_error = None;
         cx.emit(Changed(None));
         cx.notify();
     });
+    if icon_changed {
+        crate::app_icon::apply(cx);
+    }
     apply(Some(window), cx);
     crate::i18n::apply(store(cx).read(cx).preferences.language, cx);
     cx.refresh_windows();

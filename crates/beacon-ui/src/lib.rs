@@ -9,6 +9,7 @@ pub mod actions;
 mod activity;
 mod aggregate_logs;
 pub mod app;
+mod app_icon;
 mod app_logs;
 #[cfg(all(feature = "app-store", target_os = "macos"))]
 mod app_store;

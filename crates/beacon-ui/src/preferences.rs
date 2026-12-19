@@ -1,4 +1,5 @@
 //! Application and cluster settings, presented in independent native windows.
+mod icon_picker;
 #[cfg(all(test, feature = "ui-tests"))]
 mod language_tests;
 mod theme_page;
@@ -367,6 +368,8 @@ impl ProxyEditor {
 }
 struct ThemeEditor {
     appearance: Appearance,
+    app_icon: crate::app_icon::Settings,
+    importing_icon: bool,
     custom: CustomTheme,
     name: Entity<InputState>,
     font: Entity<InputState>,
@@ -462,6 +465,8 @@ impl PreferencesView {
                     preview,
                     controls,
                     appearance: preferences.appearance.clone(),
+                    app_icon: preferences.app_icon.clone(),
+                    importing_icon: false,
                     name: input("Theme name", custom.name.clone(), false, window, cx),
                     font: input("Font family", custom.font_family.clone(), false, window, cx),
                     size: input("Font size", custom.font_size.to_string(), false, window, cx),
@@ -796,6 +801,7 @@ impl PreferencesView {
             let mut target = None;
             match &self.page {
                 Page::Application(t) => {
+                    preferences.app_icon = t.app_icon.clone();
                     preferences.context_display = self.context_display;
                     preferences.updates = self.updates.clone();
                     preferences.proxy = proxy.unwrap_or_default();
@@ -1309,6 +1315,7 @@ impl PreferencesView {
             .gap_3()
             .w_full()
             .child(self.language_picker(cx))
+            .child(self.icon_picker(t, cx))
             .child(heading("Theme"))
             .child(h_flex().w_full().gap_3().items_stretch().children(choices))
             .child(setting_row(
