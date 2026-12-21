@@ -178,9 +178,13 @@ fn read_image(path: &Path, saved: bool) -> anyhow::Result<Arc<Image>> {
         return Ok(png(bytes));
     }
 
-    // Preserve the whole image, padding non-square artwork with transparency.
+    Ok(png(square_png(decoded, 256)?))
+}
+
+// Preserve the whole image, padding non-square artwork with transparency.
+fn square_png(decoded: image::DynamicImage, extent: u32) -> image::ImageResult<Vec<u8>> {
     let scaled = decoded
-        .resize(256, 256, imageops::FilterType::Lanczos3)
+        .resize(extent, extent, imageops::FilterType::Lanczos3)
         .into_rgba8();
     let mut square = image::RgbaImage::new(256, 256);
     imageops::overlay(
@@ -191,7 +195,15 @@ fn read_image(path: &Path, saved: bool) -> anyhow::Result<Arc<Image>> {
     );
     let mut output = Cursor::new(Vec::new());
     square.write_to(&mut output, Format::Png)?;
-    Ok(png(output.into_inner()))
+    Ok(output.into_inner())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn dock_icon_png(bytes: &[u8]) -> image::ImageResult<Vec<u8>> {
+    // Match the 824/1024 tile in assets/app-icon/beacon-macos.svg.
+    // Only the Dock gets this inset. Stored icons and previews stay full size.
+    let decoded = image::load_from_memory_with_format(bytes, Format::Png)?;
+    square_png(decoded, 206)
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -228,7 +240,10 @@ pub(crate) fn apply(cx: &mut App) {
         use objc2_foundation::NSData;
         if let Some(main) = MainThreadMarker::new() {
             let icon = image.and_then(|image| {
-                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&image.bytes))
+                let bytes = dock_icon_png(&image.bytes)
+                    .inspect_err(|error| tracing::warn!(%error, "could not prepare Dock icon"))
+                    .ok()?;
+                NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&bytes))
             });
             // SAFETY: AppKit runs on the main thread. Passing nil restores the bundle icon.
             unsafe {
@@ -271,6 +286,29 @@ mod tests {
             let decoded = image::load_from_memory_with_format(&image.bytes, Format::Png).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (256, 256));
             assert!(ids.insert(image.id()));
+        }
+    }
+
+    #[test]
+    fn dock_icons_match_the_bundled_icon_margins() {
+        let mut settings = Settings::default();
+        let custom = image::RgbImage::from_pixel(256, 256, image::Rgb([100, 150, 180]));
+        settings.set_custom(png(square_png(custom.into(), 256).unwrap()));
+        for choice in [Choice::Dusk, Choice::Tide, Choice::Sunrise, Choice::Custom] {
+            let source = settings.preview(choice).unwrap();
+            let bytes = dock_icon_png(&source.bytes).unwrap();
+            let icon = image::load_from_memory_with_format(&bytes, Format::Png)
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(icon.dimensions(), (256, 256));
+            for (x, y, pixel) in icon.enumerate_pixels() {
+                if !(25..231).contains(&x) || !(25..231).contains(&y) {
+                    assert_eq!(pixel[3], 0, "{choice:?} at ({x}, {y})");
+                }
+            }
+            for (x, y) in [(25, 128), (230, 128), (128, 25), (128, 230)] {
+                assert!(icon.get_pixel(x, y)[3] > 0, "{choice:?} at ({x}, {y})");
+            }
         }
     }
 
