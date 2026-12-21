@@ -9,8 +9,6 @@ from urllib.parse import quote
 
 TARGETS = {
     "macos-arm64": ("macos-aarch64", [("app", "*.app.tar.gz")]),
-    "macos-amd64": ("macos-x86_64", [("app", "*.app.tar.gz")]),
-    "windows-arm64": ("windows-aarch64", [("nsis", "*-setup.exe")]),
     "windows-amd64": ("windows-x86_64", [("nsis", "*-setup.exe")]),
     "linux-arm64": ("linux-aarch64", [("appimage", "*.AppImage"), ("deb", "*.deb")]),
     "linux-amd64": ("linux-x86_64", [("appimage", "*.AppImage"), ("deb", "*.deb")]),
@@ -60,12 +58,11 @@ def manifest(directory, repository, version, require_all=True):
 
 
 def stage_mac_archive(directory, platform, version, require_signed=True):
-    if platform not in ("macos-arm64", "macos-amd64"):
-        raise ValueError("macOS archive requires a macOS platform")
+    if platform != "macos-arm64":
+        raise ValueError("macOS archive requires macos-arm64")
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:-dev\.\d+)?", version):
         raise ValueError("invalid update version")
-    # .app is always named Beacon.app, so both architectures would otherwise
-    # upload Beacon.app.tar.gz. Renaming preserves the signed archive bytes.
+    # Keep the versioned asset name without changing the signed archive bytes.
     archive = directory / "Beacon.app.tar.gz"
     signature = directory / "Beacon.app.tar.gz.sig"
     if not archive.is_file():

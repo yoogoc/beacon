@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the app-store feature's universal binary for App Store Connect."""
+"""Package the app-store feature's ARM64 binary for App Store Connect."""
 import argparse
 import base64
 from datetime import datetime, timezone
@@ -95,7 +95,6 @@ def packager_config(root, output):
         raise ValueError("App Store Connect packaging requires a formal X.Y.Z version")
     config.update({
         "name": package["name"], "version": version,
-        # Select the macOS packaging backend. The input executable contains both architectures.
         "target-triple": "aarch64-apple-darwin",
         "out-dir": str(output), "binaries-dir": str(output),
     })
@@ -108,6 +107,12 @@ def packager_config(root, output):
     return config
 
 
+def verify_architecture(binary):
+    architectures = run("lipo", "-archs", binary, capture_output=True, text=True).stdout.split()
+    if architectures != ["arm64"]:
+        raise ValueError("App Store binary must target arm64 only")
+
+
 def package(root, output, keychain, profile):
     team, app_identity, installer_identity = identities(os.environ)
     config = packager_config(root, output)
@@ -117,10 +122,7 @@ def package(root, output, keychain, profile):
                       capture_output=True, text=True).stdout
     if ssl.PEM_cert_to_DER_cert(certificate) not in decoded_profile.get("DeveloperCertificates", []):
         raise ValueError("The provisioning profile does not authorize APP_STORE_APP_IDENTITY; regenerate it with the current distribution certificate")
-    binary = output / "beacon"
-    architectures = run("lipo", "-archs", binary, capture_output=True, text=True).stdout.split()
-    if set(architectures) != {"arm64", "x86_64"}:
-        raise ValueError("App Store binary must contain both arm64 and x86_64 architectures")
+    verify_architecture(output / "beacon")
     config_path = output / "packager.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
     run("cargo", "packager", "--config", config_path, "--formats", "app", cwd=root)
@@ -145,7 +147,7 @@ def package(root, output, keychain, profile):
         raise ValueError("Signed application entitlements do not match the App Store configuration")
     if embedded_profile.read_bytes() != profile_contents:
         raise ValueError("The signed application is missing its expected provisioning profile")
-    pkg = output / f'Beacon_{config["version"]}_universal_app-store.pkg'
+    pkg = output / f'Beacon_{config["version"]}_arm64_app-store.pkg'
     run("productbuild", "--component", app, "/Applications", "--sign", installer_identity,
         "--keychain", keychain, pkg)
     signature = run("pkgutil", "--check-signature", pkg, capture_output=True, text=True).stdout

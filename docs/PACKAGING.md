@@ -71,7 +71,7 @@ GitHub Actions 用 **Developer ID Application** 签署 Beacon 的 `.app` 和 `.d
 `Developer ID Application: NAME (TEAMID)`。将 `.p12` 和导出密码保存在仓库之外。
 
 配置后，从 **Actions → package → Run workflow** 手动运行，检查
-`macos-arm64` 和 `macos-amd64` 的 **Notarize macOS disk image and app** 步骤。
+`macos-arm64` 的 **Notarize macOS disk image and app** 步骤。
 工作流提交 `.dmg` 公证，把票据附到磁盘映像和用于自动更新的独立 `.app` 上，再生成更新
 归档及其 Minisign 签名。手动运行只上传构建产物。发布标签要求完整的签名和公证配置。
 完全未配置 Apple 凭据时，手动运行仍可生成未签名的 macOS 安装包。
@@ -92,7 +92,7 @@ GitHub Actions 用 **Developer ID Application** 签署 Beacon 的 `.app` 和 `.d
 ## App Store Connect
 
 正式标签发布 GitHub Release 后，`package` 工作流调用 `app-store.yml`，构建开启
-`app-store` feature 的 ARM64 + Intel 通用应用，用商店证书签署 `.app` 和 `.pkg`，
+`app-store` feature 的 ARM64 应用，用商店证书签署 `.app` 和 `.pkg`，
 通过 `xcrun altool --upload-package --wait` 上传并等待 Apple 处理。安装包同时保存在
 Actions 的 `app-store-<版本>-attempt-<运行次数>` artifact 中，每次重跑分别保留安装包，
 避免同名 artifact 冲突阻断重新上传。这个流程只上传构建，不自动提交审核或上架。
@@ -101,10 +101,10 @@ Actions 的 `app-store-<版本>-attempt-<运行次数>` artifact 中，每次重
 手动运行 **App Store Connect** 工作流会构建并签署商店安装包，再使用 Apple 的服务
 验证安装包和上传凭据，产物保存在 Actions 中。这个手动入口不会上传构建，适合首次配置
 证书或轮换证书后验证流程。只有正式标签触发的发布才会执行上传步骤。
-两个架构由独立任务并行编译，并分别保留二进制产物；后续签名或 Apple 校验失败时，
-使用 Actions 的 **Re-run failed jobs** 可重试后续任务，无需重新编译已成功的架构。
-手动验证也可填写 `binary_run_id` 复用先前构建：工作流会检查来源属于本仓库 main、
-两个架构均构建成功、Rust 编译输入与版本完全一致，然后只重新打包和验证。
+编译任务会保留 ARM64 二进制产物。后续签名或 Apple 校验失败时，可使用 Actions 的
+**Re-run failed jobs** 重试，无需重新编译。手动验证也可填写 `binary_run_id` 复用先前构建。
+工作流会确认产物来自本仓库 main 分支、ARM64 构建成功、Rust 编译输入与版本完全一致，
+然后只重新打包和验证。
 
 在 Xcode 的 Accounts → Manage Certificates 或 Apple Developer 网站创建
 **Apple Distribution / Mac App Distribution** 和 **Mac Installer Distribution**，
@@ -184,8 +184,8 @@ cargo-packager 只打包、**不构建**。先显式 `cargo build --release -p b
 cargo-packager。产物跟着**当前机器的架构**走 —— 本机是 arm64，DMG 名字里的 `aarch64`
 就是它。
 
-独立分发版按架构分别打包。商店版先编译两个 target，再用 `lipo` 合并到
-`target/app-store/beacon`，由 `scripts/app-store.py` 使用相同的 cargo-packager 元数据打包。
+商店版将 ARM64 可执行文件下载到 `target/app-store/beacon`，由 `scripts/app-store.py`
+检查架构并使用与独立分发版相同的 cargo-packager 元数据打包。
 
 ## 两个会咬人的环境问题
 
@@ -213,20 +213,20 @@ env -u all_proxy -u ALL_PROXY cargo packager -p beacon --release --formats app,d
 
 ## Windows 的 VC++ 运行库
 
-`.cargo/config.toml` 为 `x86_64-pc-windows-msvc` 与
-`aarch64-pc-windows-msvc` 启用 `-C target-feature=+crt-static`，将 VC++ 运行库
+Windows 发布目标为 `x86_64-pc-windows-msvc`。
+`.cargo/config.toml` 启用 `-C target-feature=+crt-static`，将 VC++ 运行库
 静态链接进应用。Windows 构建应显式指定 `--target`，让这些参数只作用于目标代码，
 构建脚本和过程宏仍按宿主配置编译：
 
 ```sh
-cargo build --locked --release -p beacon --target aarch64-pc-windows-msvc
-cargo packager -p beacon --release --target aarch64-pc-windows-msvc --formats nsis
+cargo build --locked --release -p beacon --target x86_64-pc-windows-msvc
+cargo packager -p beacon --release --target x86_64-pc-windows-msvc --formats nsis
 ```
 
-x64 构建将 target 换成 `x86_64-pc-windows-msvc`。如果环境设置了 `RUSTFLAGS`
+如果环境设置了 `RUSTFLAGS`
 或 `CARGO_ENCODED_RUSTFLAGS`，它会覆盖配置文件中的参数，必须同时保留
-`-C target-feature=+crt-static`；共享 CI 在 `-D warnings` 之外显式保留此参数，
-并在原生 Windows ARM64 runner 上执行构建和测试。
+`-C target-feature=+crt-static`。共享 CI 在 Windows x64 上执行构建和测试时，
+会在 `-D warnings` 之外显式保留此参数。
 
 发布工作流在打包前用 `scripts/check-windows-runtime.ps1` 调用 MSVC 的
 `dumpbin /DEPENDENTS`，发现 `VCRUNTIME`、`MSVCP`、`CONCRT` 或 `VCOMP` DLL 依赖
@@ -249,7 +249,8 @@ kube 走的是 rustls。也没有列 Vulkan 驱动（`mesa-vulkan-drivers` 之�
 
 ## CI：标签发布与手动打包
 
-`.github/workflows/package.yml`，矩阵是 mac / windows / linux × amd64 / arm64。
+`.github/workflows/package.yml` 打包四个目标，分别为 macOS ARM64、Windows x64、
+Linux x64 和 Linux ARM64。
 
 打包触发限定在 **push `v*` tag、以及手动 dispatch**。push 到 main 不会自动构建、打包或发布。
 其他分支和 PR 运行 `.github/workflows/ci.yml`；发布标签和手动打包通过可复用的同一 CI 工作流执行检查。
@@ -345,15 +346,9 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 | 矩阵项 | runner | 格式 | 本机验证到哪 |
 | --- | --- | --- | --- |
 | macos-arm64 | `xcode-27` | app, dmg | 打包 + 挂载 DMG + 从 bundle 启动，连上集群出界面 |
-| macos-amd64 | `xcode-27` 上交叉编译 | app, dmg | 同上（Rosetta 下启动），产出 `Beacon_0.1.0_x64.dmg` |
 | linux-amd64 | `ubuntu-24.04` | deb, appimage | **没验过** |
 | linux-arm64 | `ubuntu-24.04-arm` | deb, appimage | **没验过** |
 | windows-amd64 | `windows-2022` | nsis | **没验过**（没有 Windows 机器） |
-| windows-arm64 | `windows-11-arm` | nsis | **没验过** |
-
-Intel mac 用**交叉编译**而不是申请 Intel runner：macOS SDK 两个架构都能出，而 Intel
-runner 正在退役。本机实测过这条路 —— 产物落在 `target/x86_64-apple-darwin/release/`，
-所以工作流里的上传路径统一用 triple 目录。
 
 macOS CI 与发布打包通过 `.github/actions/macos-sdk` 固定使用 Xcode 27.0 / macOS 27.0 SDK，
 同时准备 GPUI 编译着色器需要的 Metal 工具。`DEVELOPER_DIR` 与 `SDKROOT` 显式传给后续构建，
@@ -386,10 +381,6 @@ Linux 的 DEB 单独读取发布脚本生成的配置，以适配 Debian 的 `~d
 共享 CI 构建或测试失败，都会阻止发布。正式版不允许任何打包平台失败，确保不会把缺少平台安装包的版本标成 Latest。
 某个平台验证成功后应将它的 `unproven` 改成 `false`。
 
-**两个 arm64 runner label 我在这台机器上没法验证。** `ubuntu-24.04-arm` 和
-`windows-11-arm` 是 GitHub 较新提供的；如果仓库拿不到它们，那两项会以"找不到 runner"失败，
-而不是构建失败 —— 这两种失败看起来很像，别混。
-
 **AppImage 的 `APPIMAGE_EXTRACT_AND_RUN: 1` 是从姊妹项目 roam 抄过来的**：linuxdeploy 要
 挂载自己的 AppImage 来运行，没有 FUSE 就死在 `std::logic_error` 里，让它解压而不是挂载能
 绕开。该设置已在 `v1.4.59` 的两个 Linux CI 打包任务中验证。
@@ -405,8 +396,7 @@ Linux 的 DEB 单独读取发布脚本生成的配置，以适配 Debian 的 `~d
   `LSApplicationCategoryType=public.app-category.developer-tools`；
 - bundle 里的图标与 `assets/app-icon/beacon.icns` 字节一致；
 - DMG 能挂载，里面有 `Applications` 符号链接和 `Beacon.app`；
-- **从 bundle 启动能开窗口**，连上 k3s 集群并列出 Pod（arm64 与 Rosetta 下的 x86_64 都试过）；
-- 交叉编译 `--target x86_64-apple-darwin` 打包通过，产出 12.5 MB 的 `Beacon_0.1.0_x64.dmg`。
+- **从 bundle 启动能开窗口**，连上 k3s 集群并列出 Pod。
 
 `v1.4.59` 的六个平台打包任务和更新清单签名验证全部通过。两个 macOS 架构均完成
 Developer ID 签名、Apple 公证和票据附加。下载的 DMG 及自动更新归档解压后的 App
@@ -498,8 +488,8 @@ Configure these GitHub repository Secrets / 配置以下仓库 Secrets：
 
 The publishing workflow refuses missing signing keys, signs platform packages,
 assembles and signs `update.json`, then verifies all signatures with the same
-public key embedded in the clients. Formal releases require all six platform
-packages; development releases can omit failed unproven targets, whose clients
+public key embedded in the clients. Formal releases require six update packages
+across four platforms. Development releases can omit failed unproven targets, whose clients
 will report that no package is available. Everything is uploaded to a draft
 before publication. Source builds use the public key in
 `assets/packaging/update-public-key` and offer manual package installation;
@@ -507,7 +497,7 @@ release builds must use the matching GitHub Secret. Manual unsigned workflow
 runs only produce artifacts and never publish an updater feed.
 
 发布流程缺少密钥时停止发布；签名平台包和清单后，用客户端内置公钥验证全部产物，
-最后统一上传草稿再发布。正式版本要求六个平台齐全，开发版本允许缺少失败的平台，
+最后统一上传草稿再发布。正式版本要求四个平台的六个更新包齐全，开发版本允许缺少失败的平台，
 对应客户端显示无可用更新包。本地源码构建使用仓库里的公钥，可检查更新并提供
 手动安装入口；正式构建验证 GitHub Secret 与仓库公钥一致。未配置签名的手动
 工作流只生成产物，不发布更新清单。

@@ -55,26 +55,33 @@ class UpdateManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected one"):
                 updates.manifest(root, "yoogoc/beacon", "0.2.8", False)
 
-    def test_macos_archives_are_unique_without_changing_signed_bytes(self):
+    def test_macos_archive_keeps_its_signed_bytes_and_arm64_name(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for platform in ("macos-arm64", "macos-amd64"):
-                folder = root / platform
-                folder.mkdir()
-                (folder / "Beacon.app.tar.gz").write_bytes(b"signed archive")
-                (folder / "Beacon.app.tar.gz.sig").write_text("original signature")
-                updates.stage_mac_archive(folder, platform, "0.2.8")
-                archive = folder / f"Beacon_0.2.8_{platform}.app.tar.gz"
-                self.assertEqual(archive.read_bytes(), b"signed archive")
-                self.assertEqual(archive.with_name(archive.name + ".sig").read_text(), "original signature")
-                self.assertFalse((folder / "Beacon.app.tar.gz").exists())
+            folder = Path(directory)
+            (folder / "Beacon.app.tar.gz").write_bytes(b"signed archive")
+            (folder / "Beacon.app.tar.gz.sig").write_text("original signature")
+            updates.stage_mac_archive(folder, "macos-arm64", "0.2.8")
+            archive = folder / "Beacon_0.2.8_macos-arm64.app.tar.gz"
+            self.assertEqual(archive.read_bytes(), b"signed archive")
+            self.assertEqual(archive.with_name(archive.name + ".sig").read_text(), "original signature")
+            self.assertFalse((folder / "Beacon.app.tar.gz").exists())
 
-    def test_complete_signed_manifest_has_all_eight_installation_formats(self):
+    def test_macos_archive_rejects_intel_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "macos-arm64"):
+                updates.stage_mac_archive(Path(directory), "macos-amd64", "0.2.8")
+
+    def test_four_platforms_complete_the_signed_release_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, (_, formats) in updates.TARGETS.items():
-                for fmt, pattern in formats:
-                    filename = pattern.replace("*", name)
-                    self.fixture(root, "beacon-" + name, filename)
+            self.fixture(root, "beacon-macos-arm64", "Beacon_0.2.8_macos-arm64.app.tar.gz")
+            self.fixture(root, "beacon-windows-amd64", "Beacon_0.2.8_x64-setup.exe")
+            for arch in ("amd64", "arm64"):
+                for extension in ("AppImage", "deb"):
+                    self.fixture(root, f"beacon-linux-{arch}", f"Beacon_0.2.8_{arch}.{extension}")
             result = updates.manifest(root, "yoogoc/beacon", "0.2.8")
-            self.assertEqual(len(result["platforms"]), 8)
+            self.assertEqual(set(result["platforms"]), {
+                "macos-aarch64-app", "windows-x86_64-nsis",
+                "linux-x86_64-appimage", "linux-x86_64-deb",
+                "linux-aarch64-appimage", "linux-aarch64-deb",
+            })

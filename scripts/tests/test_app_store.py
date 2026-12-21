@@ -83,6 +83,15 @@ class AppStoreTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 app_store.provisioning_entitlements(dict(self.profile, **change), self.team, "top.yoogo.Beacon", self.now)
 
+    def test_store_package_accepts_only_an_arm64_binary(self):
+        with patch.object(app_store, "run") as command:
+            command.return_value.stdout = "arm64\n"
+            app_store.verify_architecture("beacon")
+            for architectures in ("x86_64", "x86_64 arm64"):
+                command.return_value.stdout = architectures
+                with self.subTest(architectures=architectures), self.assertRaisesRegex(ValueError, "arm64"):
+                    app_store.verify_architecture("beacon")
+
     def test_store_config_uses_formal_version_and_separate_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -94,6 +103,7 @@ class AppStoreTests(unittest.TestCase):
             output = root / "target/app-store"
             config = app_store.packager_config(root, output)
             self.assertEqual(config["version"], "1.4.60")
+            self.assertEqual(config["target-triple"], "aarch64-apple-darwin")
             self.assertEqual(config["binaries-dir"], str(output))
             self.assertEqual(config["copyright"], "© 2026 Beacon Team")
             self.assertNotIn("signing-identity", config["macos"])

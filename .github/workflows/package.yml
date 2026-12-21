@@ -59,15 +59,6 @@ jobs:
             formats: app,dmg
             unproven: false
 
-          # Cross-compiled on the same arm64 runner rather than asking for an
-          # Intel one: the macOS SDK produces both, and the Intel runners are
-          # on their way out.
-          - name: macos-amd64
-            runner: xcode-27
-            target: x86_64-apple-darwin
-            formats: app,dmg
-            unproven: false
-
           - name: linux-amd64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -85,12 +76,6 @@ jobs:
           - name: windows-amd64
             runner: windows-2022
             target: x86_64-pc-windows-msvc
-            formats: nsis
-            unproven: true
-
-          - name: windows-arm64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
             formats: nsis
             unproven: true
 
@@ -179,7 +164,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: xcrun notarytool history --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --output-format json > /dev/null
 
-      # rust-toolchain.toml pins the channel; this only adds the cross target.
+      # Keep the toolchain in sync with rust-toolchain.toml.
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.0"
@@ -187,7 +172,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          # Six jobs on one key would evict each other every run.
+          # Keep the build cache separate for each platform.
           key: ${{ matrix.name }}${{ steps.macos-sdk.outputs.cache-suffix }}
 
       # The same list CI builds with -- X11, Wayland, Vulkan, fonts, ALSA.

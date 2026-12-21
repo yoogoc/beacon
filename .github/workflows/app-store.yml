@@ -9,7 +9,7 @@ on:
         default: ""
         type: string
       binary_run_id:
-        description: Optional successful architecture artifacts to reuse from a main-branch run with identical Rust sources
+        description: Optional main-branch run ID to reuse a successful ARM64 build with identical Rust sources
         required: false
         default: ""
         type: string
@@ -22,6 +22,9 @@ on:
 permissions:
   contents: read
   actions: read
+
+env:
+  RUST_TARGET: aarch64-apple-darwin
 
 concurrency:
   group: app-store-${{ inputs.version || github.ref_name }}
@@ -100,33 +103,29 @@ jobs:
           if run["head_repository"]["full_name"] != repository or run["head_branch"] != "main" or run["path"].split("@")[0] != ".github/workflows/app-store.yml":
               raise SystemExit("Only this repository's main-branch App Store artifacts can be reused")
           jobs = json.loads(command("gh", "api", f"repos/{repository}/actions/runs/{run_id}/jobs"))["jobs"]
-          expected = {"app-store (aarch64-apple-darwin)", "app-store (x86_64-apple-darwin)"}
-          if not expected.issubset({job["name"] for job in jobs if job["conclusion"] == "success"}):
-              raise SystemExit("Both architecture builds must have succeeded")
+          expected = f'app-store ({os.environ["RUST_TARGET"]})'
+          if not any(job["name"] == expected and job["conclusion"] == "success" for job in jobs):
+              raise SystemExit("The ARM64 build must have succeeded")
           source = run["head_sha"]
           if not re.fullmatch(r"[0-9a-f]{40}", source):
               raise SystemExit("Invalid source commit")
           if subprocess.run(["git", "cat-file", "-e", source + "^{commit}"], capture_output=True).returncode:
               subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", source], check=True)
           for path in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "vendor", "assets", ".cargo", ".github/actions/macos-sdk"):
-              if command("git", "rev-parse", f"{source}:{path}") != command("git", "rev-parse", f"HEAD:{path}"):
-                  raise SystemExit("Reused binaries do not match current compilation inputs: " + path)
+              if command("git", "ls-tree", source, "--", path) != command("git", "ls-tree", "HEAD", "--", path):
+                  raise SystemExit("Reused binary does not match current compilation inputs: " + path)
           version = tomllib.loads(command("git", "show", source + ":Cargo.toml"))["workspace"]["package"]["version"]
           if version != os.environ["RELEASE_VERSION"]:
               raise SystemExit("Reused binary version does not match requested package version")
-          print("Verified both architecture artifacts from source commit " + source)
+          print("Verified the ARM64 artifact from source commit " + source)
           PY
 
   build:
     if: github.event_name != 'workflow_dispatch' || inputs.binary_run_id == ''
     needs: prepare
-    name: app-store (${{ matrix.target }})
+    name: app-store (aarch64-apple-darwin)
     runs-on: xcode-27
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -147,9 +146,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.0"
-      - name: Install cross-compilation target
-        env:
-          RUST_TARGET: ${{ matrix.target }}
+      - name: Install Rust target
         run: |
           for attempt in 1 2 3; do
             if rustup target add --toolchain 1.100.0 "$RUST_TARGET"; then
@@ -162,19 +159,19 @@ jobs:
             sleep 15
           done
       - name: Verify active Rust target
-        run: rustup target list --installed | grep -Fx '${{ matrix.target }}'
+        run: rustup target list --installed | grep -Fx "$RUST_TARGET"
       - uses: Swatinem/rust-cache@v2
         with:
-          key: app-store-${{ matrix.target }}${{ steps.macos-sdk.outputs.cache-suffix }}
+          key: app-store-${{ env.RUST_TARGET }}${{ steps.macos-sdk.outputs.cache-suffix }}
           cache-on-failure: true
       - name: Build sandboxed application
-        run: cargo build --locked --release -p beacon --features app-store --target ${{ matrix.target }}
+        run: cargo build --locked --release -p beacon --features app-store --target "$RUST_TARGET"
       - name: Verify macOS SDK and deployment target
-        run: python scripts/check-macos-sdk.py target/${{ matrix.target }}/release/beacon --sdk-version "$BEACON_MACOS_SDK_VERSION"
+        run: python scripts/check-macos-sdk.py "target/$RUST_TARGET/release/beacon" --sdk-version "$BEACON_MACOS_SDK_VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: app-store-binary-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/beacon
+          name: app-store-binary-${{ env.RUST_TARGET }}
+          path: target/${{ env.RUST_TARGET }}/release/beacon
           if-no-files-found: error
           retention-days: 7
 
@@ -220,20 +217,12 @@ jobs:
           fi
       - uses: actions/download-artifact@v4
         with:
-          name: app-store-binary-aarch64-apple-darwin
-          path: target/app-store/arm64
+          name: app-store-binary-${{ env.RUST_TARGET }}
+          path: target/app-store
           github-token: ${{ github.token }}
           run-id: ${{ inputs.binary_run_id || github.run_id }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: app-store-binary-x86_64-apple-darwin
-          path: target/app-store/amd64
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.binary_run_id || github.run_id }}
-      - name: Combine universal executable
-        run: |
-          lipo -create target/app-store/arm64/beacon target/app-store/amd64/beacon -output target/app-store/beacon
-          chmod +x target/app-store/beacon
+      - name: Restore executable permission
+        run: chmod +x target/app-store/beacon
       - name: Import App Store signing identities
         env:
           APP_STORE_CERTIFICATE: ${{ secrets.APP_STORE_CERTIFICATE }}
@@ -312,7 +301,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: echo "Validated the signed universal package for Beacon $RELEASE_VERSION with App Store Connect. No build was uploaded." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Validated the signed ARM64 package for Beacon $RELEASE_VERSION with App Store Connect. No build was uploaded." >> "$GITHUB_STEP_SUMMARY"
       - name: Remove temporary signing material
         if: always()
         run: |
