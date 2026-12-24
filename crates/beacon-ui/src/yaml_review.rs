@@ -337,7 +337,7 @@ mod rendering_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn split_review_keeps_both_long_yaml_values_visible_and_copies_the_original_line() {
+    fn review_scrolls_long_yaml_lines_without_wrapping_and_copies_the_full_line() {
         let cx = &mut support::context();
         let directory = tempfile::tempdir().unwrap();
         support::workspace(cx, directory.path());
@@ -376,14 +376,23 @@ mod rendering_tests {
                 let new = window.within(("new", line)).find("source");
                 assert!(old.visible(), "current YAML is hidden at {width}");
                 assert!(new.visible(), "proposed YAML is hidden at {width}");
-                assert!(old.bounds().right() <= viewport.center().x + px(1.));
+                assert!(old.bounds().left() < viewport.center().x);
                 assert!(new.bounds().left() >= viewport.center().x);
-                assert!(
-                    new.bounds().right() <= viewport.right(),
-                    "proposed YAML extends outside the viewer at {width}: {:?} / {viewport:?}",
-                    new.bounds()
-                );
+                let gutter = window.within(("new", line)).find(("line", line)).bounds();
+                assert_eq!(old.bounds().size.height, gutter.size.height);
+                assert_eq!(new.bounds().size.height, gutter.size.height);
                 assert_eq!(new.value(), yaml.lines().nth(line));
+                let scroll_right = ScrollDelta::Pixels(point(px(-160.), px(0.)));
+                window.scroll("yaml-review-diff", scroll_right, cx);
+                window.render_frame(cx);
+                for (side, original) in [("old", old), ("new", new)] {
+                    let scrolled = window.within((side, line)).find("source");
+                    assert!(scrolled.bounds().left() < original.bounds().left());
+                }
+                assert_eq!(
+                    window.within(("new", line)).find(("line", line)).bounds(),
+                    gutter
+                );
                 window.within(("new", line)).click(("line", line), cx);
                 window.press(
                     if cfg!(target_os = "macos") {
@@ -399,6 +408,13 @@ mod rendering_tests {
                 );
                 window.click("diff-unified", cx);
                 window.render_frame(cx);
+                let unified = window.within(("new", line)).find("source").bounds();
+                assert_eq!(unified.size.height, gutter.size.height);
+                window.scroll("yaml-review-diff", scroll_right, cx);
+                window.render_frame(cx);
+                assert!(
+                    window.within(("new", line)).find("source").bounds().left() < unified.left()
+                );
                 window.click("diff-split", cx);
                 window.render_frame(cx);
                 window.render_frame(cx);

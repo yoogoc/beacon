@@ -428,7 +428,7 @@ impl Render for ReviewView {
                         Diff::new(&self.diff)
                             .header_visible(false)
                             .hunk_separator(DiffHunkSeparator::Simple)
-                            .soft_wrap(true)
+                            .soft_wrap(false)
                             .size_full()
                             .border_0(),
                     ),
