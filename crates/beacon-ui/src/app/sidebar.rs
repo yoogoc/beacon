@@ -342,13 +342,24 @@ impl BeaconApp {
         } else {
             "cluster-tree"
         };
+        let search = search.map(|search| {
+            div()
+                .id("sidebar-filter")
+                .test_support()
+                .w_full()
+                // Sidebar headers start at 0.75rem, the resource toolbar at 0.5rem.
+                .mt(rems(-0.25))
+                .child(
+                    Input::new(&search)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).small()),
+                )
+        });
         if !grouped {
             return Sidebar::new(sidebar_id)
                 .collapsible(false)
                 .w_full()
-                .when_some(search, |sidebar, search| {
-                    sidebar.header(Input::new(&search).small())
-                })
+                .when_some(search, |sidebar, search| sidebar.header(search))
                 .child(SidebarMenu::new().children(rows.into_iter().map(|(_, row)| row)))
                 .into_any_element();
         }
@@ -408,9 +419,7 @@ impl BeaconApp {
         Sidebar::new(sidebar_id)
             .collapsible(false)
             .w_full()
-            .when_some(search, |sidebar, search| {
-                sidebar.header(Input::new(&search).small())
-            })
+            .when_some(search, |sidebar, search| sidebar.header(search))
             .children(groups)
             .into_any_element()
     }

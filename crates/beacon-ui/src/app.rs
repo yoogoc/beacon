@@ -89,7 +89,9 @@ fn application_menu() -> impl IntoElement {
         Button::new("view-menu")
             .ghost()
             .small()
-            .label(crate::i18n::text("Menu"))
+            .icon(gpui_kit::assets::IconName::Menu)
+            .accessibility_label(crate::i18n::text("Menu"))
+            .tooltip(crate::i18n::text("Menu"))
             .dropdown_menu(|menu, _, _| {
                 menu.menu(crate::i18n::text("Settings…"), Box::new(OpenSettings))
                     .menu(
@@ -318,6 +320,7 @@ struct WorkspaceWindow {
     // global mutations so measuring a frame does not invalidate retained views.
     bounds: Cell<Bounds<Pixels>>,
     panes: RefCell<HashMap<PaneId, Bounds<Pixels>>>,
+    tab_bars: RefCell<HashMap<PaneId, Bounds<Pixels>>>,
     tabs: RefCell<HashMap<u64, Bounds<Pixels>>>,
 }
 
@@ -369,8 +372,7 @@ pub struct BeaconApp {
     /// one keyboard shortcut fires -- ⌘K included, which is why the palette
     /// could only ever be opened from instrumentation.
     focus: FocusHandle,
-    /// The tab bar's scroll, kept for one thing: `max_offset` is how the bar
-    /// says its tabs no longer fit. See [`Self::render_tabs`].
+    /// Each pane keeps its scroll position when the workspace is split or merged.
     tab_scrolls: HashMap<PaneId, ScrollHandle>,
     layout: Workspace,
     pane_splits: HashMap<u64, Entity<ResizableState>>,
@@ -506,6 +508,7 @@ impl BeaconApp {
                 main: main_window,
                 bounds: Cell::new(window.bounds()),
                 panes: RefCell::new(HashMap::new()),
+                tab_bars: RefCell::new(HashMap::new()),
                 tabs: RefCell::new(HashMap::new()),
             },
         );
@@ -513,6 +516,8 @@ impl BeaconApp {
             cx.global_mut::<WorkspaceWindows>().windows.remove(&id);
         })
         .detach();
+        let sidebar_split = cx.new(|_| ResizableState::default());
+        let sidebar_resized = cx.observe(&sidebar_split, |_, _, cx| cx.notify());
         let mut this = Self {
             focus: cx.focus_handle(),
             tab_scrolls: HashMap::from([(0, ScrollHandle::new())]),
@@ -520,7 +525,7 @@ impl BeaconApp {
             pane_splits: HashMap::new(),
             main_window,
             sidebar_collapsed: false,
-            sidebar_split: cx.new(|_| ResizableState::default()),
+            sidebar_split,
             contexts,
             source_labels,
             closed_sources: BTreeSet::new(),
@@ -540,6 +545,7 @@ impl BeaconApp {
                 preferences_events,
                 connection_events,
                 source_events,
+                sidebar_resized,
             ],
         };
 
@@ -1171,7 +1177,10 @@ impl BeaconApp {
         self.tab_scrolls
             .retain(|id, _| panes.iter().any(|pane| &pane.id == id));
         for pane in &panes {
-            self.tab_scrolls.entry(pane.id).or_default();
+            let scroll = self.tab_scrolls.entry(pane.id).or_default();
+            if let Some(index) = pane.tabs.iter().position(|id| Some(*id) == pane.active) {
+                scroll.scroll_to_item(index);
+            }
         }
         for tab in &self.tabs {
             if let TabState::Connected(view) = &tab.state {
@@ -1375,7 +1384,7 @@ impl BeaconApp {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(560.), px(400.))),
-                ..TitleBar::window_options()
+                ..crate::window_state::workspace_window_options()
             },
             cx,
             |window, cx| {
@@ -1530,46 +1539,46 @@ impl BeaconApp {
                         .find(|(_, entry)| entry.bounds.get().contains(&position))
                 })
         }?;
-        let panes = entry.panes.borrow();
-        let (pane, bounds) = panes
+        // A unified strip is above the pane, while a split pane owns its
+        // strip. Hit-test the actual viewport in either layout.
+        if let Some((&pane, bar)) = entry
+            .tab_bars
+            .borrow()
             .iter()
-            .find(|(_, bounds)| bounds.contains(&position))?;
-        let local = position - bounds.origin;
-        let tab_bar = local.y < px(30.);
-        let before = if tab_bar {
-            entry
+            .find(|(_, bounds)| bounds.contains(&position))
+        {
+            let before = entry
                 .tabs
                 .borrow()
                 .iter()
-                .filter(|(_, tab)| {
-                    tab.origin.y >= bounds.origin.y
-                        && tab.origin.y < bounds.origin.y + px(30.)
-                        && tab.origin.x >= bounds.origin.x
-                        && tab.origin.x < bounds.right()
-                        && tab.right() > position.x
-                })
+                .filter(|(_, tab)| bar.intersects(tab) && tab.right() > position.x)
                 .min_by(|(_, left), (_, right)| {
                     left.origin
                         .x
                         .partial_cmp(&right.origin.x)
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
-                .map(|(id, _)| *id)
-        } else {
-            None
-        };
-        let split = if tab_bar {
-            None
-        } else {
-            let x = local.x / bounds.size.width;
-            let y = local.y / bounds.size.height;
-            crate::workspace::split_at(x, y)
-        };
+                .map(|(id, _)| *id);
+            return Some(TabDropTarget {
+                window: *id,
+                pane,
+                before,
+                split: None,
+            });
+        }
+        let panes = entry.panes.borrow();
+        let (pane, bounds) = panes
+            .iter()
+            .find(|(_, bounds)| bounds.contains(&position))?;
+        let local = position - bounds.origin;
         Some(TabDropTarget {
             window: *id,
             pane: *pane,
-            before,
-            split,
+            before: None,
+            split: crate::workspace::split_at(
+                local.x / bounds.size.width,
+                local.y / bounds.size.height,
+            ),
         })
     }
 
@@ -1886,64 +1895,6 @@ impl BeaconApp {
                 div().id("palette").occlude().child(self.palette.clone()),
             )
     }
-
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // TitleBar marks its content as a native window drag area. Each
-        // control must occlude that hitbox so Windows delivers client clicks
-        // to the button instead of treating them as caption interactions.
-        let title_bar = TitleBar::new().on_close_window(cx.listener(|view, _, window, cx| {
-            view.request_close_window(window, cx);
-        }));
-
-        title_bar.child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px_2()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(
-                            Button::new("toggle-sidebar")
-                                .occlude()
-                                .ghost()
-                                .small()
-                                .icon(if self.sidebar_collapsed {
-                                    IconName::PanelLeftOpen
-                                } else {
-                                    IconName::PanelLeftClose
-                                })
-                                .tooltip(crate::i18n::text(if self.sidebar_collapsed {
-                                    "Expand sidebar"
-                                } else {
-                                    "Collapse sidebar"
-                                }))
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.sidebar_collapsed = !app.sidebar_collapsed;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .child(
-                                    img(crate::settings::store(cx)
-                                        .read(cx)
-                                        .preferences
-                                        .app_icon
-                                        .image())
-                                    .size_5(),
-                                )
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Beacon")),
-                        )
-                        .when(!cfg!(target_os = "macos"), |bar| {
-                            bar.child(application_menu())
-                        }),
-                ),
-        )
-    }
 }
 
 impl Render for BeaconApp {
@@ -1952,6 +1903,7 @@ impl Render for BeaconApp {
         if let Some(entry) = cx.global::<WorkspaceWindows>().windows.get(&id) {
             entry.bounds.set(window.bounds());
             entry.panes.borrow_mut().clear();
+            entry.tab_bars.borrow_mut().clear();
             entry.tabs.borrow_mut().clear();
         }
         div()
@@ -2039,7 +1991,7 @@ impl Render for BeaconApp {
             .child(
                 v_flex()
                     .size_full()
-                    .child(self.render_title_bar(cx))
+                    .child(self.render_title_bar(window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -2623,7 +2575,9 @@ mod rendering_tests {
             let plus = window.find(("new-tab", 0usize));
             let list = window.find(("tab-list", 0usize));
             assert!(plus.visible() && list.visible());
-            assert_eq!(plus.bounds().size, size(px(28.), px(28.)));
+            assert_eq!(plus.bounds().size, size(px(32.), px(32.)));
+            let center = window.find("workspace-title").bounds().center().y;
+            assert!((plus.bounds().center().y - center).abs() <= px(0.5));
             assert_eq!(list.bounds().size, plus.bounds().size);
             assert_eq!(list.bounds().origin.y, plus.bounds().origin.y);
             assert_eq!(list.bounds().origin.x, plus.bounds().right());

@@ -39,6 +39,8 @@ pub trait BeaconTheme {
     fn table_header(&self) -> Hsla;
     /// Background of alternating rows.
     fn table_stripe(&self) -> Hsla;
+    /// Shared surface behind the window controls and workspace tabs.
+    fn workspace_bar(&self) -> Hsla;
 }
 
 impl BeaconTheme for Theme {
@@ -79,6 +81,13 @@ impl BeaconTheme for Theme {
 
     fn table_stripe(&self) -> Hsla {
         self.muted.opacity(if self.is_dark() { 0.4 } else { 0.5 })
+    }
+
+    fn workspace_bar(&self) -> Hsla {
+        self.tab_bar.blend(
+            self.external_link()
+                .opacity(if self.is_dark() { 0.08 } else { 0.05 }),
+        )
     }
 }
 

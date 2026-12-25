@@ -17,6 +17,8 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Upload,
         Activity,
+        Hexagon,
+        Menu,
         X,
         Tags,
         Shapes,

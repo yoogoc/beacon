@@ -208,6 +208,19 @@ impl Placement {
     }
 }
 
+pub(crate) const WORKSPACE_BAR_HEIGHT: Pixels = px(44.);
+
+/// Main and detached workspaces share a taller caption than utility windows.
+pub(crate) fn workspace_window_options() -> WindowOptions {
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            traffic_light_position: Some(point(px(14.), (WORKSPACE_BAR_HEIGHT - px(14.)) / 2.)),
+            ..TitleBar::title_bar_options()
+        }),
+        ..TitleBar::window_options()
+    }
+}
+
 /// Restore the main window's last mode and its ordinary size.
 pub fn main_window_options(cx: &App) -> WindowOptions {
     let path = crate::settings::store(cx)
@@ -221,7 +234,7 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(placement.bounds(cx)),
         window_min_size: Some(size(px(720.), px(480.))),
-        ..TitleBar::window_options()
+        ..workspace_window_options()
     }
 }
 

@@ -161,9 +161,12 @@ fn tab_titles_preserve_the_destination_through_connection_states() {
                 TabState::Disconnected,
             ] {
                 tab.state = state;
-                assert_eq!(app.tab_title(&tab, cx), "ValidatingAdmissionPolicyBinding");
+                assert_eq!(
+                    app.tab_title(&tab, cx),
+                    "tab-title-fixture / ValidatingAdmissionPolicyBinding"
+                );
                 tab.initial_kind = None;
-                assert_eq!(app.tab_title(&tab, cx), "Cluster");
+                assert_eq!(app.tab_title(&tab, cx), "tab-title-fixture");
                 for mode in [
                     Mode::Overview,
                     Mode::Diagnostics,
@@ -171,7 +174,10 @@ fn tab_titles_preserve_the_destination_through_connection_states() {
                     Mode::Forwards,
                 ] {
                     tab.initial_mode = mode;
-                    assert_eq!(app.tab_title(&tab, cx), mode.label());
+                    assert_eq!(
+                        app.tab_title(&tab, cx).as_ref(),
+                        format!("tab-title-fixture / {}", mode.label())
+                    );
                 }
                 tab.initial_mode = Mode::Objects;
                 tab.initial_kind = Some(Arc::new(support::kind(
@@ -182,10 +188,188 @@ fn tab_titles_preserve_the_destination_through_connection_states() {
             }
             tab.initial_kind = None;
             crate::i18n::apply(crate::i18n::Language::SimplifiedChinese, cx);
-            assert_eq!(app.tab_title(&tab, cx), crate::i18n::text("Cluster"));
+            assert_eq!(app.tab_title(&tab, cx), "tab-title-fixture");
             tab.initial_mode = Mode::Forwards;
-            assert_eq!(app.tab_title(&tab, cx), crate::i18n::text("Port Forwards"));
+            assert_eq!(
+                app.tab_title(&tab, cx).as_ref(),
+                format!("tab-title-fixture / {}", crate::i18n::text("Port Forwards"))
+            );
         });
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn unified_tabs_follow_the_sidebar_and_keep_controls_separate_from_the_caption() {
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    let (_fixture, session) = support::fixture(cx, "prod-us", vec![]);
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(
+            crate::window_state::workspace_window_options(),
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut app = BeaconApp::new(window, cx);
+                    app.connections.update(cx, |state, _| {
+                        state.sessions.insert(session.id().clone(), session.clone());
+                    });
+                    app.open(session.id().clone(), window, cx);
+                    app.open_kind(
+                        session.id().clone(),
+                        Some(Arc::new(support::kind("", "Pod", "pods"))),
+                        None,
+                        window,
+                        cx,
+                    );
+                    app
+                })
+            },
+        )
+    });
+    cx.simulate_window_resize(window, size(px(1200.), px(640.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let title = window.find("workspace-title").bounds();
+        let pane = window.find(("workspace-pane", 0usize)).bounds();
+        let first = ("resource-tab", 0usize);
+        let second = ("resource-tab", 1usize);
+        assert_eq!(window.find(first).label(), Some("prod-us"));
+        assert_eq!(window.find(second).label(), Some("prod-us / Pod"));
+        assert_eq!(title.right(), pane.left());
+        assert_eq!(pane.top(), crate::window_state::WORKSPACE_BAR_HEIGHT);
+        assert!(title.right() <= window.find(first).bounds().left());
+        assert!(window.find(second).bounds().bottom() < pane.top());
+        assert!(window.find("close-tab-1").visible());
+        assert!(!window.try_find("close-tab-0").is_some_and(|b| b.visible()));
+        assert_eq!(
+            window.find("sidebar-filter").bounds().center().y,
+            window.find("resource-search").bounds().center().y
+        );
+        #[cfg(target_os = "macos")]
+        assert!(window.try_find("view-menu").is_none());
+        #[cfg(windows)]
+        {
+            assert!(window.find("view-menu").visible());
+            assert!(
+                window.find(("tab-list", 0usize)).bounds().right()
+                    <= window.find("window-controls").bounds().left()
+            );
+        }
+        let original = window.find(second).bounds();
+        window.hover(first, cx);
+        window.render_frame(cx);
+        assert!(window.find("close-tab-0").visible());
+        assert_eq!(window.find(second).bounds(), original);
+        window.click(first, cx);
+        assert_eq!(app.read(cx).layout.active(), Some(0));
+        window.click(("tab-list", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.find("popup-menu").visible());
+        window.press("escape", cx);
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("workspace-pane", 0usize)).bounds().left(),
+            px(0.)
+        );
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        app.read(cx)
+            .sidebar_split
+            .clone()
+            .update(cx, |split, cx| split.resize_panel(0, px(310.), window, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("workspace-title").bounds().right(),
+            window.find(("workspace-pane", 0usize)).bounds().left()
+        );
+        window.click(("new-tab", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).tabs.len(), 3);
+        window.click("close-tab-2", cx);
+        assert_eq!(app.read(cx).tabs.len(), 2);
+    })
+    .unwrap();
+    for width in [2300., 720., 560.] {
+        cx.simulate_window_resize(window, size(px(width), px(640.)));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            if width == 720. {
+                // Stretch the sidebar before shrinking to the detached window minimum.
+                app.read(cx)
+                    .sidebar_split
+                    .clone()
+                    .update(cx, |split, cx| split.resize_panel(0, px(440.), window, cx));
+                window.render_frame(cx);
+            }
+            let divider = window.find("workspace-title").bounds().right();
+            let pane = window.find(("workspace-pane", 0usize)).bounds();
+            assert!(
+                (divider - pane.left()).abs() <= px(1.),
+                "width {width}, divider {divider:?}, pane {pane:?}"
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[::core::prelude::v1::test]
+fn dragging_tabs_reorders_the_caption_and_split_panes_keep_their_own_strips() {
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(
+            crate::window_state::workspace_window_options(),
+            cx,
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut app = BeaconApp::new(window, cx);
+                    app.tabs = vec![tab(0, "Pod"), tab(1, "Service")];
+                    app.layout.insert(0, 0, None);
+                    app.layout.insert(1, 0, None);
+                    app.sync_layout(window, cx);
+                    app
+                })
+            },
+        )
+    });
+    cx.simulate_window_resize(window, size(px(1250.), px(650.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(("resource-tab", 1usize), ("resource-tab", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(app.layout.pane(0).unwrap().tabs, [1, 0]);
+            assert!(app.layout.move_tab(1, 0, None, Some(Direction::Right)));
+            app.sync_layout(window, cx);
+        });
+        window.render_frame(cx);
+        for id in [0usize, 1] {
+            let strip = window.find(("tab-strip", id)).bounds();
+            let tab = window.find(("resource-tab", id)).bounds();
+            assert_eq!(
+                strip.top(),
+                window.find(("workspace-pane", id)).bounds().top()
+            );
+            assert!(strip.contains(&tab.center()));
+            let drop =
+                BeaconApp::drag_target(window.bounds().origin + tab.center(), app.entity_id(), cx)
+                    .unwrap();
+            assert_eq!(drop.pane, id as u64);
+            assert_eq!(drop.before, Some(id as u64));
+            assert_eq!(drop.split, None);
+        }
+        window.click("close-tab-1", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("tab-strip", 0usize)).bounds().top(), px(0.));
     })
     .unwrap();
 }
@@ -228,26 +412,41 @@ fn tab_titles_expand_without_wrapping_and_overflow_stays_scrollable() {
             for id in 0..3usize {
                 let tab = window.find(("resource-tab", id));
                 let title = window.find(("resource-tab-title", id)).bounds();
-                let close = window.find(format!("close-tab-{id}")).bounds();
-                assert_eq!(tab.bounds().size.height, px(28.));
+                assert_eq!(tab.bounds().size.height, px(32.));
                 assert!(title.size.height <= tab.bounds().size.height);
                 assert!(title.left() > tab.bounds().left());
-                assert!(title.right() <= close.left());
-                assert!(close.right() <= tab.bounds().right());
+                assert!(title.right() < tab.bounds().right());
+                if id == 0 {
+                    let close = window.find("close-tab-0").bounds();
+                    assert!(title.right() <= close.left());
+                    assert!(close.right() <= tab.bounds().right());
+                }
                 if id < 2 {
                     assert!(title.size.width > px(190.), "long title was constrained");
                 }
             }
             let plus = window.find(("new-tab", 0usize)).bounds();
             let list = window.find(("tab-list", 0usize)).bounds();
-            assert!(list.right() <= window.viewport_size().width);
+            assert!(
+                list.right() <= window.viewport_size().width,
+                "tab list {list:?} at width {width}"
+            );
             assert_eq!(plus.right(), list.left());
             if width <= 650. {
                 assert!(scroll.max_offset().x > px(0.));
+                if width == 650. {
+                    app.update(cx, |app, cx| app.activate(2, window, cx));
+                    window.render_frame(cx);
+                    let tab = window.find(("resource-tab", 2usize)).bounds();
+                    assert!(tab.right() <= plus.left());
+                    assert!(tab.left() >= window.find(("tab-strip", 0usize)).bounds().left());
+                    app.update(cx, |app, cx| app.activate(0, window, cx));
+                    window.render_frame(cx);
+                }
                 scroll.set_offset(point(-scroll.max_offset().x, px(0.)));
                 window.render_frame(cx);
                 assert!(window.find(("resource-tab", 2usize)).visible());
-                assert!(window.find("close-tab-2").bounds().right() <= plus.left());
+                assert!(window.find(("resource-tab", 2usize)).bounds().right() <= plus.left());
             }
         })
         .unwrap();

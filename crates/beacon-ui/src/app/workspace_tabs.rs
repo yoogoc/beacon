@@ -1,7 +1,115 @@
 //! Split workspace panes, tab bar rendering, and empty/connection states.
 use super::*;
+use crate::window_state::WORKSPACE_BAR_HEIGHT;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+
+const SIDEBAR_WIDTH: Pixels = px(248.);
+const SIDEBAR_RANGE: std::ops::Range<Pixels> = px(168.)..px(480.);
+const CONTENT_MIN_WIDTH: Pixels = px(280.);
+const TAB_HEIGHT: Pixels = px(32.);
 
 impl BeaconApp {
+    pub(super) fn render_title_bar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        // Own the leading inset so the divider lines up with the resizable
+        // sidebar, including the space reserved for AppKit's traffic lights.
+        let mac = cfg!(target_os = "macos");
+        let inset = if mac && !window.is_fullscreen() {
+            px(88.)
+        } else {
+            px(10.)
+        };
+        let width = if self.sidebar_collapsed {
+            if mac { inset + px(110.) } else { px(152.) }
+        } else {
+            // ResizableState reports the preferred width before flex applies
+            // the content minimum when a detached window shrinks.
+            self.sidebar_split
+                .read(cx)
+                .sizes()
+                .first()
+                .copied()
+                .unwrap_or(SIDEBAR_WIDTH)
+                .min(window.viewport_size().width - CONTENT_MIN_WIDTH)
+                .clamp(SIDEBAR_RANGE.start, SIDEBAR_RANGE.end)
+        };
+        let toggle = crate::i18n::text(if self.sidebar_collapsed {
+            "Expand sidebar"
+        } else {
+            "Collapse sidebar"
+        });
+        let leading = h_flex()
+            .id("workspace-title")
+            .test_support()
+            .h_full()
+            .w(width)
+            .flex_shrink_0()
+            .pl(inset)
+            .pr(px(10.))
+            .gap_2()
+            .border_r_1()
+            .border_color(cx.theme().title_bar_border)
+            .when(!mac, |row| row.child(application_menu()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(width >= inset + px(106.), |title| title.child("Beacon")),
+            )
+            .child(
+                Button::new("toggle-sidebar")
+                    .occlude()
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelLeft)
+                    .accessibility_label(toggle.clone())
+                    .tooltip(toggle)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.sidebar_collapsed = !app.sidebar_collapsed;
+                        cx.notify();
+                    })),
+            );
+        TitleBar::new()
+            .h(WORKSPACE_BAR_HEIGHT)
+            .pl_0()
+            .bg(cx.theme().workspace_bar())
+            .on_close_window(
+                cx.listener(|view, _, window, cx| view.request_close_window(window, cx)),
+            )
+            .child(
+                // TitleBar allocates the space left by the system buttons.
+                // Long tab names must never widen its caption hitbox.
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .justify_between()
+                    .child(leading)
+                    .when_some(
+                        match &self.layout.root {
+                            Node::Pane(pane) => Some(pane),
+                            Node::Split { .. } => None,
+                        },
+                        |row, pane| row.child(self.render_tabs(pane, cx)),
+                    )
+                    .when(cfg!(windows), |row| {
+                        row.child(
+                            div()
+                                .h(px(24.))
+                                .w(px(1.))
+                                .flex_shrink_0()
+                                .bg(cx.theme().border),
+                        )
+                    }),
+            )
+    }
+
     pub(super) fn render_workspace(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let root = self.layout.root.clone();
         let content = self.render_node(&root, cx);
@@ -12,13 +120,13 @@ impl BeaconApp {
             .with_state(&self.sidebar_split)
             .child(
                 resizable_panel()
-                    .size(px(248.))
-                    .size_range(px(168.)..px(480.))
+                    .size(SIDEBAR_WIDTH)
+                    .size_range(SIDEBAR_RANGE)
                     .child(self.render_sidebar(cx)),
             )
             .child(
                 resizable_panel()
-                    .size_range(px(280.)..px(10000.))
+                    .size_range(CONTENT_MIN_WIDTH..px(10000.))
                     .child(content),
             )
             .into_any_element()
@@ -64,6 +172,7 @@ impl BeaconApp {
             .filter(|target| target.window == workspace_id && target.pane == pane_id);
         v_flex()
             .id(("workspace-pane", pane_id as usize))
+            .test_support()
             .relative()
             .size_full()
             .min_w_0()
@@ -80,7 +189,19 @@ impl BeaconApp {
                     );
                 }
             })
-            .child(self.render_tabs(pane, cx))
+            .when(matches!(self.layout.root, Node::Split { .. }), |body| {
+                body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(WORKSPACE_BAR_HEIGHT)
+                        .bg(cx.theme().workspace_bar())
+                        .border_b_1()
+                        .border_color(cx.theme().title_bar_border)
+                        .child(self.render_tabs(pane, cx)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -132,43 +253,56 @@ impl BeaconApp {
     }
 
     pub(super) fn tab_title(&self, tab: &Tab, cx: &App) -> SharedString {
-        if let Some(pod) = &tab.files_object {
-            return format!(
+        let cluster = self.base_cluster_name(&tab.cluster);
+        let destination = if let Some(pod) = &tab.files_object {
+            Some(SharedString::from(format!(
                 "{} · {}",
                 crate::i18n::text("Files"),
                 pod.metadata.name.as_deref().unwrap_or("Pod")
-            )
-            .into();
-        }
-        match &tab.state {
-            TabState::Connected(view) => view.read(cx).title(),
-            TabState::Files(view) => view.read(cx).title(),
-            TabState::Disconnected | TabState::Connecting | TabState::Failed(_) => {
-                if tab.initial_mode == Mode::Objects {
-                    tab.initial_kind
-                        .as_ref()
-                        .map(|kind| SharedString::from(kind.resource.kind.clone()))
-                        .unwrap_or_else(|| crate::i18n::text("Cluster"))
-                } else {
-                    crate::i18n::text(tab.initial_mode.label())
+            )))
+        } else {
+            match &tab.state {
+                TabState::Connected(view) => {
+                    let view = view.read(cx);
+                    (!view.is_idle()).then(|| view.title())
+                }
+                TabState::Files(view) => Some(view.read(cx).title()),
+                TabState::Disconnected | TabState::Connecting | TabState::Failed(_) => {
+                    if tab.initial_mode == Mode::Objects {
+                        tab.initial_kind
+                            .as_ref()
+                            .map(|kind| SharedString::from(kind.resource.kind.clone()))
+                    } else {
+                        Some(crate::i18n::text(tab.initial_mode.label()))
+                    }
                 }
             }
+        };
+        match destination {
+            Some(page) => format!("{cluster} / {page}").into(),
+            None => cluster.to_owned().into(),
         }
     }
 
     fn render_tabs(&self, pane: &Pane, cx: &mut Context<Self>) -> impl IntoElement {
         let pane_id = pane.id;
         let workspace_id = cx.entity_id();
+        let mut choices = Vec::with_capacity(pane.tabs.len());
         let tabs = pane
             .tabs
             .iter()
             .filter_map(|id| self.index_of(*id).map(|index| &self.tabs[index]))
-            .map(|tab| {
+            .enumerate()
+            .map(|(index, tab)| {
                 let id = tab.id;
+                let selected = pane.active == Some(id);
                 let color = self.cluster_color(&tab.cluster, cx);
                 let what = self.tab_title(tab, cx);
-                let accessible_name =
-                    format!("{what} · {}", self.cluster_display_name(&tab.cluster));
+                let accessible_name = match self.source_labels.get(&tab.cluster) {
+                    Some(source) => format!("{what} · {source}"),
+                    None => what.to_string(),
+                };
+                choices.push((id, accessible_name.clone()));
                 let tooltip = match &tab.state {
                     TabState::Connecting => {
                         format!("{accessible_name}\n{}", crate::i18n::text("Connecting…"))
@@ -189,28 +323,39 @@ impl BeaconApp {
                 let menu_view = cx.weak_entity();
                 let detached = !self.main_window;
                 let item = TabItem::new(("resource-tab", id as usize))
-                    .selected(pane.active == Some(id))
+                    .selected(selected)
                     .accessibility_label(accessible_name)
-                    .set_position(
-                        pane.tabs.iter().position(|tab| *tab == id).unwrap_or(0) + 1,
-                        pane.tabs.len(),
-                    )
-                    .h(px(28.))
-                    .min_w(px(100.))
+                    .set_position(index + 1, pane.tabs.len())
+                    .group("workspace-tab")
+                    .h(TAB_HEIGHT)
                     .flex_shrink_0()
-                    .px_2()
-                    .gap_2()
+                    .pl(px(10.))
+                    .pr_1()
+                    .gap(px(5.))
                     .text_sm()
                     .cursor_pointer()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .bg(if pane.active == Some(id) {
-                        cx.theme().tab_active
-                    } else {
-                        cx.theme().tab_bar
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .when(selected, |item| {
+                        item.bg(cx.theme().tab_active)
+                            .text_color(cx.theme().tab_active_foreground)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .border_color(cx.theme().border)
+                            .shadow_xs()
                     })
-                    .hover(|tab| tab.bg(cx.theme().tab_active))
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(color))
+                    .when(!selected, |item| {
+                        item.text_color(cx.theme().foreground.opacity(0.74))
+                            .hover(|tab| {
+                                tab.bg(cx.theme().tab_active.opacity(0.6))
+                                    .text_color(cx.theme().foreground)
+                            })
+                    })
+                    .child(
+                        Icon::new(gpui_kit::assets::IconName::Hexagon)
+                            .size(px(17.))
+                            .text_color(color),
+                    )
                     .child(
                         div()
                             .id(("resource-tab-title", id as usize))
@@ -221,12 +366,15 @@ impl BeaconApp {
                     )
                     .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                     .on_prepaint(move |bounds, window, cx| {
-                        if let Some(entry) =
-                            cx.global::<WorkspaceWindows>().windows.get(&workspace_id)
+                        // Offscreen tabs can extend behind another pane.
+                        let visible = bounds.intersect(&window.content_mask().bounds);
+                        if !visible.is_empty()
+                            && let Some(entry) =
+                                cx.global::<WorkspaceWindows>().windows.get(&workspace_id)
                         {
                             entry.tabs.borrow_mut().insert(
                                 id,
-                                Bounds::new(window.bounds().origin + bounds.origin, bounds.size),
+                                Bounds::new(window.bounds().origin + visible.origin, visible.size),
                             );
                         }
                     })
@@ -235,23 +383,34 @@ impl BeaconApp {
                         cx.new(|_| DragLabel(drag.title.clone()))
                     })
                     .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
                         if let Some(index) = view.index_of(id) {
                             view.activate(index, window, cx);
                         }
                         view.focus.focus(window, cx);
                     }))
                     .child(
-                        Button::new(SharedString::from(format!("close-tab-{id}")))
-                            .xsmall()
-                            .ghost()
+                        // Keep the space reserved so hovering never moves a tab.
+                        div()
                             .flex_shrink_0()
-                            .label("×")
-                            .tooltip(crate::i18n::text("Close tab"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if let Some(index) = view.index_of(id) {
-                                    view.close(index, window, cx);
-                                }
-                            })),
+                            .when(!selected, |slot| {
+                                slot.invisible()
+                                    .group_hover("workspace-tab", |slot| slot.visible())
+                            })
+                            .child(
+                                Button::new(SharedString::from(format!("close-tab-{id}")))
+                                    .xsmall()
+                                    .ghost()
+                                    .size(px(20.))
+                                    .icon(gpui_kit::assets::IconName::X)
+                                    .accessibility_label(crate::i18n::text("Close tab"))
+                                    .tooltip(crate::i18n::text("Close tab"))
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        if let Some(index) = view.index_of(id) {
+                                            view.close(index, window, cx);
+                                        }
+                                    })),
+                            ),
                     );
                 div()
                     .id(("tab-menu", id as usize))
@@ -323,81 +482,111 @@ impl BeaconApp {
                             ),
                         )
                     })
-            });
+            })
+            .collect::<Vec<_>>();
         let new_tab = Button::new(("new-tab", pane_id as usize))
-            .xsmall()
+            .occlude()
+            .small()
             .ghost()
             .icon(IconName::Plus)
-            .size(px(28.))
+            .size(TAB_HEIGHT)
             .flex_shrink_0()
+            .accessibility_label(crate::i18n::text("Open another tab in this pane"))
             .tooltip(crate::i18n::text("Open another tab in this pane"))
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.focus_pane(pane_id, window, cx);
                 view.new_tab(window, cx);
             }));
-        let choices: Vec<_> = pane
-            .tabs
-            .iter()
-            .filter_map(|id| {
-                self.index_of(*id)
-                    .map(|index| (*id, self.tab_title(&self.tabs[index], cx)))
-            })
-            .collect();
         let menu_view = cx.weak_entity();
+        let scroll = &self.tab_scrolls[&pane_id];
         h_flex()
-            .h(px(if crate::scroll::DESKTOP_SCROLLBARS {
-                44.
-            } else {
-                28.
-            }))
-            .items_start()
-            .w_full()
+            .h_full()
+            .flex_1()
             .min_w_0()
-            .flex_shrink_0()
-            .bg(cx.theme().tab_bar)
+            .px_2()
             .child(
-                Tabs::new(("cluster-tabs", pane_id as usize))
+                div()
+                    .id(("tab-strip", pane_id as usize))
+                    .test_support()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.tab_scrolls[&pane_id])
-                    .when(crate::scroll::DESKTOP_SCROLLBARS, |tabs| {
-                        tabs.pb_4().child(
-                            gpui_kit::component::scroll::Scrollbar::horizontal(
-                                &self.tab_scrolls[&pane_id],
-                            )
-                            .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
-                        )
+                    .on_prepaint(move |bounds, window, cx| {
+                        if let Some(entry) =
+                            cx.global::<WorkspaceWindows>().windows.get(&workspace_id)
+                        {
+                            entry.tab_bars.borrow_mut().insert(
+                                pane_id,
+                                Bounds::new(window.bounds().origin + bounds.origin, bounds.size),
+                            );
+                        }
                     })
-                    .children(tabs),
+                    .child(
+                        // Only the occupied strip obscures the native caption.
+                        // The scroll handler lives on the occluding element so
+                        // wheel input over a tab still scrolls the whole list.
+                        Tabs::new(("cluster-tabs", pane_id as usize))
+                            .occlude()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .h_full()
+                            .min_w_0()
+                            .max_w_full()
+                            .overflow_x_scroll()
+                            .track_scroll(scroll)
+                            .children(tabs),
+                    )
+                    .when(crate::scroll::DESKTOP_SCROLLBARS, |strip| {
+                        strip.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .w_full()
+                                .h(px(6.))
+                                .occlude()
+                                .child(
+                                    Scrollbar::horizontal(scroll)
+                                        .mode(ScrollbarMode::Always)
+                                        .styles(|style| {
+                                            style
+                                                .track(|t| t.width(px(6.)))
+                                                .thumb(|t| t.width(px(4.)).inset(px(1.)))
+                                        }),
+                                ),
+                        )
+                    }),
             )
             .child(new_tab)
             .child(
-                Button::new(("tab-list", pane_id as usize))
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::ChevronDown)
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .tooltip(crate::i18n::text("Tabs in this pane"))
-                    .dropdown_menu(move |menu, _, _| {
-                        choices.iter().fold(menu, |menu, (id, title)| {
-                            let id = *id;
-                            let app = menu_view.clone();
-                            menu.item(PopupMenuItem::new(title.clone()).on_click(
-                                move |_, window, cx| {
-                                    let _ = app.update(cx, |app, cx| {
-                                        if let Some(index) = app.index_of(id) {
-                                            app.activate(index, window, cx);
-                                            app.focus.focus(window, cx);
-                                        }
-                                    });
-                                },
-                            ))
-                        })
-                    }),
+                div().occlude().flex_shrink_0().child(
+                    Button::new(("tab-list", pane_id as usize))
+                        .small()
+                        .ghost()
+                        .icon(IconName::ChevronDown)
+                        .size(TAB_HEIGHT)
+                        .flex_shrink_0()
+                        .accessibility_label(crate::i18n::text("Tabs in this pane"))
+                        .tooltip(crate::i18n::text("Tabs in this pane"))
+                        .dropdown_menu(move |menu, _, _| {
+                            choices.iter().fold(menu, |menu, (id, title)| {
+                                let id = *id;
+                                let app = menu_view.clone();
+                                menu.item(PopupMenuItem::new(title.clone()).on_click(
+                                    move |_, window, cx| {
+                                        let _ = app.update(cx, |app, cx| {
+                                            if let Some(index) = app.index_of(id) {
+                                                app.activate(index, window, cx);
+                                                app.focus.focus(window, cx);
+                                            }
+                                        });
+                                    },
+                                ))
+                            })
+                        }),
+                ),
             )
     }
 
