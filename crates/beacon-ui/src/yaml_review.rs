@@ -2,6 +2,7 @@
 
 mod presentation;
 
+use crate::configmap_text::Format;
 use beacon_kube::ops;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState};
@@ -14,6 +15,42 @@ pub(crate) struct Preview {
     files: Vec<DiffFile>,
     changed: bool,
     changes: Vec<DiffLinePosition>,
+    text_changes: Vec<TextChange>,
+}
+
+struct TextChange {
+    key: String,
+    before: Format,
+    after: Format,
+}
+
+fn configmap_changes(current: &Value, proposed: &Value) -> Vec<TextChange> {
+    if current["apiVersion"] != "v1" || current["kind"] != "ConfigMap" {
+        return vec![];
+    }
+    let Some(data) = proposed["data"].as_object() else {
+        return vec![];
+    };
+    data.iter()
+        .filter_map(|(key, value)| {
+            let before = current["data"][key].as_str()?;
+            let after = value.as_str()?;
+            if before == after {
+                return None;
+            }
+            let before = Format::detect(before);
+            let after = Format::detect(after);
+            (before.label() != after.label()
+                || before.final_newline != after.final_newline
+                || (before.trailing_space && !after.trailing_space)
+                || after.has_cr())
+            .then(|| TextChange {
+                key: key.clone(),
+                before,
+                after,
+            })
+        })
+        .collect()
 }
 
 impl Preview {
@@ -39,8 +76,11 @@ impl Preview {
         {
             return Err("Keep the resource's namespace unchanged when applying YAML.".into());
         }
+        let text_changes = configmap_changes(&current, &proposed);
         let before = canonical_yaml(ops::prepare_apply(current))?;
-        Self::new(&before, ops::prepare_apply(proposed))
+        let mut preview = Self::new(&before, ops::prepare_apply(proposed))?;
+        preview.text_changes = text_changes;
+        Ok(preview)
     }
 
     pub fn text(before: &str, after: String) -> Result<Self, String> {
@@ -57,6 +97,7 @@ impl Preview {
         };
         Ok(Self {
             changes: change_positions(before, &after, "file"),
+            text_changes: vec![],
             manifest: Value::String(after),
             files,
             changed,
@@ -94,6 +135,7 @@ impl Preview {
         };
         Ok(Self {
             changes: change_positions(before, &after, "resource.yaml"),
+            text_changes: vec![],
             manifest,
             files,
             changed,
@@ -432,6 +474,31 @@ mod tests {
 
     fn resource() -> serde_json::Value {
         json!({"apiVersion":"v1", "kind":"ConfigMap", "metadata":{"name":"demo", "namespace":"default", "managedFields":[{"manager":"controller"}]}, "data":{"message":"before"}})
+    }
+
+    #[test]
+    fn configmap_preview_reports_only_changed_text_keys_and_preserves_bytes() {
+        let mut before = resource();
+        before["data"] = json!({"config":"a \r\nb\r\n", "unchanged":"x\r\ny", "plain":"old"});
+        let mut after = before.clone();
+        after["data"]["config"] = json!("a\nb");
+        after["data"]["plain"] = json!("new");
+        let preview = Preview::apply(before.clone(), after.clone()).unwrap();
+        assert_eq!(preview.text_changes.len(), 1);
+        let change = &preview.text_changes[0];
+        assert_eq!(change.key, "config");
+        assert!(change.summary().contains("CRLF → LF"));
+        assert!(change.before.final_newline && !change.after.final_newline);
+        assert!(change.before.trailing_space && !change.after.trailing_space);
+        assert_eq!(preview.manifest["data"], after["data"]);
+        before["kind"] = json!("Secret");
+        after["kind"] = json!("Secret");
+        assert!(
+            Preview::apply(before, after)
+                .unwrap()
+                .text_changes
+                .is_empty()
+        );
     }
 
     #[test]

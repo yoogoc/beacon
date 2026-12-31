@@ -21,6 +21,7 @@ mod bulk_restart;
 pub mod catalog;
 pub mod cluster;
 mod cluster_overview;
+mod configmap_text;
 mod configuration_usage;
 mod connections;
 mod context_sidebar;

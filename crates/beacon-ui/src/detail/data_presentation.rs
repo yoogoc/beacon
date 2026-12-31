@@ -1,4 +1,5 @@
 use super::*;
+use crate::configmap_text::Cleanup;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
@@ -434,6 +435,27 @@ impl DetailView {
                             .child(Button::new("account-copy-value").xsmall().ghost().icon(IconName::Copy)
                                 .tooltip(crate::i18n::text(if role == Some(crate::service_account_secret::Key::Token) { "Copy token" } else { "Copy value" }))
                                 .on_click(cx.listener(move |view, _, _, cx| view.copy_data_value(index, cx))))
+                    })
+                    .when_some(key.text_format.filter(|_| key.editor.is_some() && !deleted), |row, format| {
+                        row.when(format.multiline(), |row| {
+                            row.child(div().text_xs()
+                                .text_color(if format.has_cr() { cx.theme().warning } else { cx.theme().muted_foreground })
+                                .child(crate::i18n::text(format.label())))
+                        })
+                        .when(may_apply && format.has_cr(), |row| {
+                            row.child(Button::new("data-convert-lf").xsmall().outline()
+                                .label(crate::i18n::text("Convert to LF"))
+                                .tooltip(crate::i18n::text("CRLF or CR can make YAML display this value on one line. Convert this key to LF."))
+                                .disabled(busy)
+                                .on_click(cx.listener(|view, _, window, cx| view.clean_data_text(Cleanup::ConvertToLf, window, cx))))
+                        })
+                        .when(may_apply && format.trailing_space, |row| {
+                            row.child(Button::new("data-trim-space").xsmall().outline()
+                                .label(crate::i18n::text("Trim trailing whitespace"))
+                                .tooltip(crate::i18n::text("Remove spaces and tabs at line ends in this key. Keep indentation and line endings."))
+                                .disabled(busy)
+                                .on_click(cx.listener(|view, _, window, cx| view.clean_data_text(Cleanup::TrimTrailingSpace, window, cx))))
+                        })
                     })
                     .when(key.editor.is_some() && !deleted && !covered && !details, |row| {
                         row.child(Button::new("data-wrap-lines").xsmall().ghost()

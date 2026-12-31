@@ -131,6 +131,7 @@ struct DataKey {
     /// Also `None` for unopened text and hidden Secrets. Binary values never
     /// get an editor, so they cannot be accidentally re-encoded as text.
     editor: Option<Entity<EditorState>>,
+    text_format: Option<crate::configmap_text::Format>,
     syntax: crate::data_syntax::Analysis,
     decorations: Option<TextDecorationCollection>,
     inspection: Option<Box<crate::service_account_secret::Inspection>>,

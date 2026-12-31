@@ -1,5 +1,6 @@
 //! A bounded review surface: resource identity, diff controls and a fixed footer.
 use super::*;
+use crate::scroll::OverflowScrollbars as _;
 use crate::{
     copyable_text::copyable_text,
     theme::{BeaconTheme as _, Tone},
@@ -12,6 +13,40 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
+
+impl TextChange {
+    pub(super) fn summary(&self) -> String {
+        use crate::i18n::text;
+        let mut parts = vec![self.key.clone()];
+        if self.before.label() != self.after.label() {
+            parts.push(format!(
+                "{} {} → {}",
+                text("Line endings"),
+                text(self.before.label()),
+                text(self.after.label())
+            ));
+        } else if self.after.has_cr() {
+            parts.push(text(self.after.label()).to_string());
+        }
+        if self.before.final_newline != self.after.final_newline {
+            parts.push(
+                text(if self.after.final_newline {
+                    "Final newline added"
+                } else {
+                    "Final newline removed"
+                })
+                .to_string(),
+            );
+        }
+        if self.before.trailing_space && !self.after.trailing_space {
+            parts.push(text("Trailing whitespace removed").to_string());
+        }
+        if self.after.has_cr() {
+            parts.push(text("YAML may display this value on one line.").to_string());
+        }
+        parts.join(" · ")
+    }
+}
 
 fn count_badge(count: usize, added: bool, cx: &App) -> AnyElement {
     let color = if added {
@@ -165,6 +200,24 @@ impl ReviewView {
                             .child(count_badge(removed, false, cx)),
                     ),
             )
+            .when(!self.preview.text_changes.is_empty(), |header| {
+                header.child(
+                    v_flex()
+                        .id("yaml-review-line-endings")
+                        .test_support()
+                        .max_h(px(80.))
+                        .overflow_y_scrollbar()
+                        .text_xs()
+                        .children(self.preview.text_changes.iter().map(|change| {
+                            div()
+                                .flex_shrink_0()
+                                .when(change.after.has_cr(), |row| {
+                                    row.text_color(cx.theme().tone(Tone::Warning))
+                                })
+                                .child(change.summary())
+                        })),
+                )
+            })
             .when(self.force, |header| {
                 header.child(
                     div()

@@ -108,6 +108,7 @@ impl DetailView {
             .map(|entry| DataKey {
                 entry,
                 editor: None,
+                text_format: None,
                 syntax: crate::data_syntax::Analysis {
                     format: crate::data_syntax::Format::Plain,
                     tokens: vec![],
@@ -255,6 +256,9 @@ impl DetailView {
         let fresh = key.editor.is_none();
         let wrap = self.data_browser.wrap;
         if fresh {
+            let config_text =
+                self.kind.resource.kind == "ConfigMap" && key.entry.field == data::Field::Data;
+            key.text_format = config_text.then(|| crate::configmap_text::Format::detect(text));
             self.data_heights.entry(id(&key.entry)).or_insert_with(|| {
                 px((text.lines().count().clamp(10, 20) as f32
                     * f32::from(cx.theme().mono_font_size)
@@ -291,7 +295,10 @@ impl DetailView {
                         }
                         key.inspection = None;
                         key.inspection_value = None;
-                        if Some(editor.read(cx).value().as_ref()) == key.entry.text.as_deref() {
+                        let value = editor.read(cx).value();
+                        key.text_format =
+                            config_text.then(|| crate::configmap_text::Format::detect(&value));
+                        if Some(value.as_ref()) == key.entry.text.as_deref() {
                             view.data_browser.modified.remove(&index);
                         } else {
                             view.data_browser.modified.insert(index);
@@ -331,6 +338,34 @@ impl DetailView {
                 && keys[index].inspection.is_none())
         {
             self.schedule_data_syntax(index, window, cx);
+        }
+    }
+
+    pub(super) fn clean_data_text(
+        &self,
+        cleanup: crate::configmap_text::Cleanup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() || !crate::actions::may_apply(&self.kind, self.rules.as_deref()) {
+            return;
+        }
+        let (Data::Ready(keys), Some(index)) = (&self.data, self.data_browser.selected) else {
+            return;
+        };
+        let key = &keys[index];
+        if key.text_format.is_none() || self.data_browser.deleted.contains(&index) {
+            return;
+        }
+        if let Some(editor) = &key.editor {
+            editor.update(cx, |state, cx| {
+                let value = state.value();
+                let cleaned = cleanup.apply(&value);
+                if cleaned != value.as_ref() {
+                    state.replace_all(cleaned, window, cx);
+                    state.focus_handle(cx).focus(window, cx);
+                }
+            });
         }
     }
 

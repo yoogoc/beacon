@@ -859,6 +859,106 @@ fn long_values_scroll_horizontally_and_wrap_toggle_preserves_cached_drafts_and_u
     assert!(writes(&fixture).is_empty());
 }
 
+#[::core::prelude::v1::test]
+fn configmap_cleanup_is_undoable_reviewed_and_reloads_as_multiline_yaml() {
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    let original = "server: \r\n  http:\n    addr: 0.0.0.0:4000\t\r\n";
+    let expected = "server:\n  http:\n    addr: 0.0.0.0:4000\n";
+    let object = json!({
+        "apiVersion":"v1", "kind":"ConfigMap",
+        "metadata":{"name":"dashboard", "namespace":"default", "uid":"test", "resourceVersion":"1"},
+        "data":{"config":original, "untouched":"keep \r\nthis\r\n"},
+        "binaryData":{"other":"YSANCg=="}
+    });
+    let (fixture, session) = support::fixture(cx, "cleanup", vec![object.clone()]);
+    let (window, view) = open(cx, session, "ConfigMap", object.clone());
+    cx.update_window(window, |_, window, cx| {
+        pick(&view, "other", window, cx);
+        assert!(key(view.read(cx), "other").editor.is_some());
+        assert!(window.try_find("data-convert-lf").is_none());
+        assert!(window.try_find("data-trim-space").is_none());
+        pick(&view, "config", window, cx);
+        let editor = key(view.read(cx), "config").editor.clone().unwrap();
+        assert_eq!(
+            view.read(cx).data_draft(cx).unwrap()["data"],
+            object["data"]
+        );
+        window.click("data-convert-lf", cx);
+        assert_eq!(
+            editor.read(cx).value().as_ref(),
+            original.replace("\r\n", "\n")
+        );
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-z"
+            } else {
+                "ctrl-z"
+            },
+            cx,
+        );
+        assert_eq!(editor.read(cx).value().as_ref(), original);
+        assert!(!view.read(cx).has_pending_edits(cx));
+        window.render_frame(cx);
+        window.click("data-trim-space", cx);
+        assert_eq!(
+            editor.read(cx).value().as_ref(),
+            "server:\r\n  http:\n    addr: 0.0.0.0:4000\r\n"
+        );
+        window.render_frame(cx);
+        window.click("data-convert-lf", cx);
+        assert_eq!(editor.read(cx).value().as_ref(), expected);
+    })
+    .unwrap();
+    // The editor's Change subscription runs after the window update returns.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("data-convert-lf").is_none());
+        assert!(window.try_find("data-trim-space").is_none());
+        window.click("save-data", cx);
+    })
+    .unwrap();
+    reviewed(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        assert!(window.find("yaml-review-line-endings").visible());
+        window.click("cancel-yaml-review", cx);
+    })
+    .unwrap();
+    support::settle(cx, |cx| view.read_with(cx, |view, _| !view.reviewing));
+    assert!(writes(&fixture).is_empty());
+    cx.update_window(window, |_, window, cx| window.click("save-data", cx))
+        .unwrap();
+    reviewed(cx, window);
+    cx.update_window(window, |_, window, cx| {
+        window.click("confirm-yaml-review", cx)
+    })
+    .unwrap();
+    support::settle(cx, |cx| {
+        view.read_with(cx, |view, _| matches!(view.apply, Apply::Done))
+    });
+    let saved = fixture.object("ConfigMap", "dashboard");
+    assert_eq!(writes(&fixture).len(), 1);
+    assert_eq!(saved["data"]["config"], expected);
+    assert_eq!(saved["data"]["untouched"], object["data"]["untouched"]);
+    assert_eq!(saved["binaryData"], object["binaryData"]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| view.select(DetailTab::Yaml, window, cx));
+    })
+    .unwrap();
+    support::settle(cx, |cx| {
+        view.read_with(cx, |view, _| matches!(view.yaml, Yaml::Ready))
+    });
+    view.read_with(cx, |view, cx| {
+        let yaml = view.yaml_editor.read(cx).value();
+        assert!(
+            yaml.contains("config: |\n    server:\n      http:\n"),
+            "{yaml}"
+        );
+        assert_eq!(parse(&yaml).unwrap()["data"], saved["data"]);
+    });
+}
+
 fn fold_and_unfold(view: &Entity<DetailView>, name: &str, window: &mut Window, cx: &mut App) {
     let entry = key(view.read(cx), name);
     let scope = SharedString::from(format!("data-editor-{}", id(&entry.entry)));

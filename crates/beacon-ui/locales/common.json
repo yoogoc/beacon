@@ -988,6 +988,50 @@
     "en": "Wrap",
     "zh-CN": "换行"
   },
+  "configmap.single_line": {
+    "en": "Single line",
+    "zh-CN": "单行"
+  },
+  "configmap.mixed_endings": {
+    "en": "Mixed",
+    "zh-CN": "混合换行"
+  },
+  "configmap.convert_lf": {
+    "en": "Convert to LF",
+    "zh-CN": "转为 LF"
+  },
+  "configmap.convert_lf_hint": {
+    "en": "CRLF or CR can make YAML display this value on one line. Convert this key to LF.",
+    "zh-CN": "CRLF 或 CR 可能导致 YAML 将多行内容显示为一行。将当前键的换行符统一转为 LF。"
+  },
+  "configmap.trim_trailing": {
+    "en": "Trim trailing whitespace",
+    "zh-CN": "清理行尾空白"
+  },
+  "configmap.trim_trailing_hint": {
+    "en": "Remove spaces and tabs at line ends in this key. Keep indentation and line endings.",
+    "zh-CN": "移除当前键各行末尾的空格和制表符，保留正文缩进和换行符。"
+  },
+  "configmap.line_endings": {
+    "en": "Line endings",
+    "zh-CN": "换行符"
+  },
+  "configmap.final_newline_added": {
+    "en": "Final newline added",
+    "zh-CN": "新增末尾换行"
+  },
+  "configmap.final_newline_removed": {
+    "en": "Final newline removed",
+    "zh-CN": "移除末尾换行"
+  },
+  "configmap.trailing_removed": {
+    "en": "Trailing whitespace removed",
+    "zh-CN": "已移除行尾空白"
+  },
+  "configmap.quoted_hint": {
+    "en": "YAML may display this value on one line.",
+    "zh-CN": "YAML 可能将此值显示为一行。"
+  },
   "common.wrap_lines": {
     "en": "Wrap lines",
     "zh-CN": "自动换行"
