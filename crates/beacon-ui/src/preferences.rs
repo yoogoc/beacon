@@ -80,6 +80,9 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) fn application(cx: &mut App) {
     open(None, cx);
 }
+pub(crate) fn workspace(cx: &mut App) {
+    open_section(None, Some(Section::Workspace), cx);
+}
 pub(crate) fn sources(cx: &mut App) {
     open_section(None, Some(Section::Sources), cx);
 }
@@ -414,6 +417,8 @@ struct PreferencesView {
     _font_ready: Option<Subscription>,
     updates: beacon_updater::Preferences,
     context_display: ContextDisplay,
+    terminal_command: Entity<InputState>,
+    terminal_namespace: bool,
     updates_width: Rc<std::cell::Cell<Pixels>>,
     update_notes_expanded: bool,
     _updates: Option<Subscription>,
@@ -566,9 +571,24 @@ impl PreferencesView {
         let updates = settings::store(cx).read(cx).preferences.updates.clone();
         let update_subscription =
             crate::updates::maybe_store(cx).map(|store| cx.observe(&store, |_, _, cx| cx.notify()));
+        let terminal_command = input(
+            "System default",
+            preferences.local_terminal.command,
+            false,
+            window,
+            cx,
+        );
         let inputs = match &page {
             Page::Application(t) => {
-                vec![&t.name, &t.font, &t.size, &t.mono, &t.mono_size, &t.color]
+                vec![
+                    &t.name,
+                    &t.font,
+                    &t.size,
+                    &t.mono,
+                    &t.mono_size,
+                    &t.color,
+                    &terminal_command,
+                ]
             }
             Page::Cluster(c) => vec![
                 &c.alias,
@@ -593,6 +613,7 @@ impl PreferencesView {
                     |view, changed, event: &InputEvent, window, cx| {
                         if matches!(event, InputEvent::Change) {
                             if changed.entity_id() != view.proxy.url.entity_id()
+                                && changed.entity_id() != view.terminal_command.entity_id()
                                 && let Page::Application(t) = &mut view.page
                             {
                                 t.controls.dirty = true;
@@ -631,6 +652,8 @@ impl PreferencesView {
         Self {
             updates,
             context_display: preferences.context_display,
+            terminal_command,
+            terminal_namespace: preferences.local_terminal.inherit_namespace,
             updates_width: Rc::new(std::cell::Cell::new(window.bounds().size.width - px(228.))),
             update_notes_expanded: false,
             _updates: update_subscription,
@@ -803,6 +826,15 @@ impl PreferencesView {
                 Page::Application(t) => {
                     preferences.app_icon = t.app_icon.clone();
                     preferences.context_display = self.context_display;
+                    if crate::terminal::LOCAL_ENABLED {
+                        let command = value(&self.terminal_command, cx).trim().to_owned();
+                        beacon_kube::local_terminal::parse_command(&command)
+                            .map_err(str::to_owned)?;
+                        preferences.local_terminal = settings::LocalTerminal {
+                            command,
+                            inherit_namespace: self.terminal_namespace,
+                        };
+                    }
                     preferences.updates = self.updates.clone();
                     preferences.proxy = proxy.unwrap_or_default();
                     preferences.appearance = if let Some(theme) = theme {
@@ -971,7 +1003,7 @@ impl PreferencesView {
                 .on_click(cx.listener(|view, _, window, cx| {
                     if let Page::Cluster(c) = &mut view.page {
                         c.yaml_folding = Default::default();
-                        c.yaml_field.update(cx, |input, cx| input.set_value("", window, cx));
+                        c.yaml_field.update(cx, |input, cx| input.replace_all("", window, cx));
                     }
                     view.dirty = true;
                     view.message = None;
@@ -2412,6 +2444,66 @@ mod update_tests {
             });
             settings::apply(None, cx);
         });
+    }
+
+    #[cfg(not(feature = "app-store"))]
+    #[::core::prelude::v1::test]
+    fn local_terminal_preferences_validate_and_persist_without_running_the_program() {
+        let directory = tempfile::tempdir().unwrap();
+        let cx = &mut TestAppContext::single();
+        setup(cx, directory.path());
+        let (window, view) = cx.open_test_window(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                crate::feature_test_support::set_view_retention(window, false);
+                cx.new(|cx| PreferencesView::new(None, window, cx))
+            })
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(880.), px(850.)));
+            window.render_frame(cx);
+            window.click("settings-workspace", cx);
+            window.render_frame(cx);
+            let field = view.read(cx).terminal_command.clone();
+            assert!(view.read(cx).terminal_namespace);
+            field.update(cx, |input, cx| {
+                input.replace_all("\"unfinished", window, cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let command = r#"fixture-shell --option "two words""#;
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(view.read(cx).dirty);
+            window.click("save-preferences", cx);
+            assert!(matches!(view.read(cx).message, Some((true, _))));
+            assert!(
+                settings::store(cx)
+                    .read(cx)
+                    .preferences
+                    .local_terminal
+                    .command
+                    .is_empty()
+            );
+            let field = view.read(cx).terminal_command.clone();
+            field.update(cx, |input, cx| input.replace_all(command, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("local-terminal-namespace", cx);
+            window.click("save-preferences", cx);
+            assert!(!view.read(cx).dirty);
+            let saved: settings::Preferences = serde_json::from_slice(
+                &std::fs::read(directory.path().join("settings.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(saved.local_terminal.command, command);
+            assert!(!saved.local_terminal.inherit_namespace);
+            window.remove_window();
+        })
+        .unwrap();
     }
 
     #[::core::prelude::v1::test]

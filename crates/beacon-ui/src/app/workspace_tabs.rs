@@ -146,6 +146,14 @@ impl BeaconApp {
                     .entry(*id)
                     .or_insert_with(|| cx.new(|_| ResizableState::default()))
                     .clone();
+                let terminal_height = match (&**first, &**second) {
+                    (Node::Pane(above), Node::Pane(below)) if !horizontal => self
+                        .terminal_panes
+                        .get(&above.id)
+                        .filter(|(dest, _)| *dest == below.id)
+                        .map(|(_, height)| *height),
+                    _ => None,
+                };
                 let first = self.render_node(first, cx);
                 let second = self.render_node(second, cx);
                 let min = if *horizontal { px(220.) } else { px(140.) };
@@ -157,7 +165,12 @@ impl BeaconApp {
                 group
                     .with_state(&state)
                     .child(resizable_panel().size_range(min..px(10000.)).child(first))
-                    .child(resizable_panel().size_range(min..px(10000.)).child(second))
+                    .child(
+                        resizable_panel()
+                            .when_some(terminal_height, |panel, height| panel.size(height))
+                            .size_range(min..px(10000.))
+                            .child(second),
+                    )
                     .into_any_element()
             }
         }
@@ -267,6 +280,7 @@ impl BeaconApp {
                     (!view.is_idle()).then(|| view.title())
                 }
                 TabState::Files(view) => Some(view.read(cx).title()),
+                TabState::Local(_) => Some(crate::i18n::text("Local terminal")),
                 TabState::Disconnected | TabState::Connecting | TabState::Failed(_) => {
                     if tab.initial_mode == Mode::Objects {
                         tab.initial_kind
@@ -304,6 +318,7 @@ impl BeaconApp {
                 };
                 choices.push((id, accessible_name.clone()));
                 let tooltip = match &tab.state {
+                    TabState::Local(view) => format!("{what}\n{}", view.read(cx).local_label()),
                     TabState::Connecting => {
                         format!("{accessible_name}\n{}", crate::i18n::text("Connecting…"))
                     }
@@ -387,7 +402,7 @@ impl BeaconApp {
                         if let Some(index) = view.index_of(id) {
                             view.activate(index, window, cx);
                         }
-                        view.focus.focus(window, cx);
+                        view.focus_tab(window, cx);
                     }))
                     .child(
                         // Keep the space reserved so hovering never moves a tab.
@@ -484,6 +499,25 @@ impl BeaconApp {
                     })
             })
             .collect::<Vec<_>>();
+        let terminal = pane
+            .active
+            .and_then(|id| self.index_of(id))
+            .and_then(|index| {
+                let tab = &self.tabs[index];
+                let TabState::Local(terminal) = &tab.state else {
+                    return None;
+                };
+                Some(format!(
+                    "{} · {} / {}",
+                    crate::i18n::text("New local terminal"),
+                    tab.cluster.context_name(),
+                    terminal.read(cx).namespace()
+                ))
+            });
+        let label = terminal.as_ref().map_or_else(
+            || crate::i18n::text("Open another tab in this pane"),
+            |v| SharedString::from(v.clone()),
+        );
         let new_tab = Button::new(("new-tab", pane_id as usize))
             .occlude()
             .small()
@@ -491,11 +525,15 @@ impl BeaconApp {
             .icon(IconName::Plus)
             .size(TAB_HEIGHT)
             .flex_shrink_0()
-            .accessibility_label(crate::i18n::text("Open another tab in this pane"))
-            .tooltip(crate::i18n::text("Open another tab in this pane"))
+            .accessibility_label(label.clone())
+            .tooltip(label)
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.focus_pane(pane_id, window, cx);
-                view.new_tab(window, cx);
+                if terminal.is_some() {
+                    view.terminal_from_active(window, cx)
+                } else {
+                    view.new_tab(window, cx);
+                }
             }));
         let menu_view = cx.weak_entity();
         let scroll = &self.tab_scrolls[&pane_id];
@@ -579,7 +617,7 @@ impl BeaconApp {
                                         let _ = app.update(cx, |app, cx| {
                                             if let Some(index) = app.index_of(id) {
                                                 app.activate(index, window, cx);
-                                                app.focus.focus(window, cx);
+                                                app.focus_tab(window, cx);
                                             }
                                         });
                                     },
@@ -635,6 +673,9 @@ impl BeaconApp {
         let index = tab.and_then(|id| self.index_of(id));
         if let Some(view) = index.and_then(|index| self.view(index)) {
             return view.into_any_element();
+        }
+        if let Some(TabState::Local(terminal)) = index.map(|i| &self.tabs[i].state) {
+            return terminal.clone().into_any_element();
         }
         if let Some(TabState::Files(files)) = index
             .and_then(|index| self.tabs.get(index))

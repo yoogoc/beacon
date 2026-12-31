@@ -169,6 +169,22 @@ pub(crate) struct ClusterSettings {
     pub metrics: MetricsSource,
     pub yaml_folding: crate::yaml_folding::YamlFolding,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct LocalTerminal {
+    pub command: String,
+    pub inherit_namespace: bool,
+}
+
+impl Default for LocalTerminal {
+    fn default() -> Self {
+        Self {
+            command: String::new(),
+            inherit_namespace: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
@@ -176,6 +192,7 @@ pub(crate) struct Preferences {
     pub appearance: Appearance,
     pub app_icon: crate::app_icon::Settings,
     pub context_display: ContextDisplay,
+    pub local_terminal: LocalTerminal,
     pub container_layout: ContainerLayout,
     pub themes: BTreeMap<String, CustomTheme>,
     pub proxy: Proxy,

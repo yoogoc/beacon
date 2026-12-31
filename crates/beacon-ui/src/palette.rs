@@ -105,6 +105,7 @@ pub enum Action {
     OpenSettings,
     GlobalSearch,
     NewTab,
+    LocalTerminal,
     CloseTab,
     SplitRight,
     SplitDown,
@@ -117,12 +118,13 @@ pub enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::OpenAppLogs,
         Self::OpenShortcuts,
         Self::OpenSettings,
         Self::GlobalSearch,
         Self::NewTab,
+        Self::LocalTerminal,
         Self::CloseTab,
         Self::SplitRight,
         Self::SplitDown,
@@ -140,6 +142,7 @@ impl Action {
             Self::OpenShortcuts => "Keyboard shortcuts",
             Self::OpenSettings => "Application settings",
             Self::GlobalSearch => "Search all connected clusters / favorites",
+            Self::LocalTerminal => "New local terminal",
             Self::NewTab => "Open another tab on this cluster",
             Self::CloseTab => "Close this tab",
             Self::SplitRight => "Split right — side by side",
@@ -324,12 +327,17 @@ impl Palette {
                         Choice::Forward { remote_port: *port },
                     )
                 }))
-                .chain(Action::ALL.iter().map(|action| {
-                    (
-                        format!("{} {}", action.label(), crate::i18n::text(action.label())),
-                        Choice::Action(*action),
-                    )
-                }))
+                .chain(
+                    Action::ALL
+                        .iter()
+                        .filter(|a| crate::terminal::LOCAL_ENABLED || **a != Action::LocalTerminal)
+                        .map(|action| {
+                            (
+                                format!("{} {}", action.label(), crate::i18n::text(action.label())),
+                                Choice::Action(*action),
+                            )
+                        }),
+                )
                 .collect(),
         };
 

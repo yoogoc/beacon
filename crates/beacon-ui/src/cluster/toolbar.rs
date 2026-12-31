@@ -217,6 +217,9 @@ impl ClusterView {
                     )
             })
             .child(self.render_log_action(false, cx))
+            .when(crate::terminal::LOCAL_ENABLED, |bar| {
+                bar.child(self.local_terminal_button(layout == Layout::Full, cx))
+            })
             .into_any_element()
     }
 
@@ -282,10 +285,28 @@ impl ClusterView {
                                     .child(view.render_column_picker(cx))
                             })
                             .child(view.render_log_action(true, cx))
+                            .when(crate::terminal::LOCAL_ENABLED, |menu| {
+                                menu.child(view.local_terminal_button(true, cx))
+                            })
                             .into_any_element()
                     })
                     .unwrap_or_else(|_| div().into_any_element())
             })
+    }
+
+    fn local_terminal_button(&self, label: bool, cx: &mut Context<Self>) -> Button {
+        Button::new("open-local-terminal")
+            .small()
+            .ghost()
+            .icon(Glyph::Terminal)
+            .when(label, |b| b.label(crate::i18n::text("Local terminal")))
+            .accessibility_label(crate::i18n::text("New local terminal"))
+            .tooltip(crate::i18n::text("New local terminal"))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.toolbar_open = false;
+                cx.emit(LocalTerminalRequested);
+                cx.notify();
+            }))
     }
 
     fn render_log_action(&self, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {

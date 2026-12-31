@@ -13,6 +13,7 @@ impl PreferencesView {
         } else {
             available
         };
+        let local_terminal = crate::terminal::LOCAL_ENABLED.then(|| self.local_terminal_form(cx));
         let cards = [
             (
                 ContextDisplay::SourceGroups,
@@ -94,6 +95,7 @@ impl PreferencesView {
                 }))
         });
         v_flex().w(available).min_w_0().gap_3()
+            .children(local_terminal)
             .child(heading("Context sources"))
             .child(hint("Choose how you distinguish contexts from different kubeconfig sources.",cx))
             .child(div().w_full().flex().gap_3().items_stretch()
@@ -102,6 +104,73 @@ impl PreferencesView {
                 .child(hint("Source indicators appear when contexts come from more than one source.",cx))
                 .child(hint("File names distinguish matching contexts from the same folder. Hover a context to see its full origin.",cx)))
             .child(self.container_layout_form(horizontal, available, card_width, cx))
+            .into_any_element()
+    }
+
+    fn local_terminal_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let presets = if cfg!(windows) {
+            [
+                ("PowerShell", "pwsh.exe -NoLogo"),
+                ("Windows PowerShell", "powershell.exe -NoLogo"),
+                ("cmd", "cmd.exe"),
+            ]
+        } else {
+            [
+                ("zsh", "/bin/zsh -l"),
+                ("bash", "/bin/bash -l"),
+                ("fish", "fish"),
+            ]
+        };
+        let command = self.terminal_command.clone();
+        let choices = std::iter::once(("System default", "")).chain(presets);
+        v_flex()
+            .gap_2()
+            .mb_3()
+            .child(heading("Local terminal"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_end()
+                    .child(field("Startup command", &self.terminal_command))
+                    .child(
+                        Button::new("terminal-presets")
+                            .outline()
+                            .icon(IconName::ChevronDown)
+                            .accessibility_label(crate::i18n::text("Choose a shell"))
+                            .dropdown_menu(move |menu, _, _| {
+                                choices.clone().fold(menu, |menu, (label, value)| {
+                                    let command = command.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(crate::i18n::text(label)).on_click(
+                                            move |_, window, cx| {
+                                                command.update(cx, |input, cx| {
+                                                    input.replace_all(value, window, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                })
+                            }),
+                    ),
+            )
+            .child(hint(
+                "Runs locally in new terminals. Do not include passwords or tokens.",
+                cx,
+            ))
+            .child(setting_row(
+                "Use the selected namespace",
+                "For multiple or all namespaces, use the context default.",
+                Switch::new("local-terminal-namespace")
+                    .accessibility_label(crate::i18n::text("Use the selected namespace"))
+                    .checked(self.terminal_namespace)
+                    .on_click(cx.listener(|view, checked, _, cx| {
+                        view.terminal_namespace = *checked;
+                        view.dirty = true;
+                        view.message = None;
+                        cx.notify();
+                    })),
+                cx,
+            ))
             .into_any_element()
     }
 

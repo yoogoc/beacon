@@ -1,5 +1,9 @@
 {
   "_version": 2,
+  "terminal.open_settings": {
+    "en": "Open settings",
+    "zh-CN": "打开设置"
+  },
   "terminal.session_ended": {
     "en": "Session ended",
     "zh-CN": "会话已结束"
@@ -135,5 +139,101 @@
   "terminal.kubectl_source_missing": {
     "en": "The kubeconfig source is unavailable. Restore it before copying this command.",
     "zh-CN": "Kubeconfig 来源不可用，请恢复该来源后再复制命令。"
+  },
+  "terminal.local": {
+    "en": "Local terminal",
+    "zh-CN": "本地终端"
+  },
+  "terminal.new_local": {
+    "en": "New local terminal",
+    "zh-CN": "新建本地终端"
+  },
+  "terminal.local_settings": {
+    "en": "Local terminal settings",
+    "zh-CN": "本地终端设置"
+  },
+  "terminal.startup": {
+    "en": "Startup command",
+    "zh-CN": "启动命令"
+  },
+  "terminal.default_shell": {
+    "en": "System default",
+    "zh-CN": "系统默认"
+  },
+  "terminal.choose_shell": {
+    "en": "Choose a shell",
+    "zh-CN": "选择 Shell"
+  },
+  "terminal.local_command_hint": {
+    "en": "Runs locally in new terminals. Do not include passwords or tokens.",
+    "zh-CN": "启动命令在本机运行，仅对新终端生效。请勿填写密码或令牌。"
+  },
+  "terminal.inherit_namespace": {
+    "en": "Use the selected namespace",
+    "zh-CN": "沿用单选的命名空间"
+  },
+  "terminal.namespace_hint": {
+    "en": "For multiple or all namespaces, use the context default.",
+    "zh-CN": "多选或全部时使用 context 默认的命名空间。"
+  },
+  "terminal.started_in": {
+    "en": "Started in",
+    "zh-CN": "启动时"
+  },
+  "terminal.starting": {
+    "en": "Starting local terminal…",
+    "zh-CN": "正在启动本地终端…"
+  },
+  "terminal.process_exited": {
+    "en": "Process exited with code %{code}.",
+    "zh-CN": "进程已退出，退出码 %{code}。"
+  },
+  "terminal.reopen": {
+    "en": "Reopen",
+    "zh-CN": "重新打开"
+  },
+  "terminal.connect_first": {
+    "en": "Connect to this cluster before opening a local terminal.",
+    "zh-CN": "请先连接此集群，再打开本地终端。"
+  },
+  "terminal.close_local": {
+    "en": "Close local terminal?",
+    "zh-CN": "关闭本地终端？"
+  },
+  "terminal.stop_program": {
+    "en": "The running program will stop.",
+    "zh-CN": "正在运行的程序将停止。"
+  },
+  "terminal.stop_list": {
+    "en": "These local terminals will stop.",
+    "zh-CN": "以下本地终端将停止运行。"
+  },
+  "terminal.close_window": {
+    "en": "All tabs in this window will close.",
+    "zh-CN": "此窗口内的所有标签页将关闭。"
+  },
+  "terminal.invalid_command": {
+    "en": "Enter a program name or absolute path and check the quotes.",
+    "zh-CN": "请输入程序名或绝对路径，并检查引号是否匹配。"
+  },
+  "terminal.config_error": {
+    "en": "Could not prepare the terminal kubeconfig. Reconnect the cluster and try again.",
+    "zh-CN": "无法准备终端的 kubeconfig，请重新连接集群后重试。"
+  },
+  "terminal.home_error": {
+    "en": "Could not find your home directory.",
+    "zh-CN": "找不到用户主目录。"
+  },
+  "terminal.launch_error": {
+    "en": "Could not start the terminal program.",
+    "zh-CN": "无法启动终端程序。"
+  },
+  "terminal.start_failed": {
+    "en": "Terminal startup failed.",
+    "zh-CN": "终端启动失败。"
+  },
+  "terminal.closed_unexpectedly": {
+    "en": "The terminal closed unexpectedly.",
+    "zh-CN": "终端意外关闭。"
   }
 }

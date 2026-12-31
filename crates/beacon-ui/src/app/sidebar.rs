@@ -249,6 +249,8 @@ impl BeaconApp {
                         let reconnect_target = menu_target.clone();
                         let reconnect_view = menu_view.clone();
                         let settings_target = menu_target.clone();
+                        let terminal_target = menu_target.clone();
+                        let terminal_view = menu_view.clone();
                         let export_target = menu_target.clone();
                         let export_view = menu_view.clone();
                         let permissions_target = menu_target.clone();
@@ -267,6 +269,25 @@ impl BeaconApp {
                                 }
                             }),
                         )
+                        .when(crate::terminal::LOCAL_ENABLED, |menu| {
+                            menu.item(
+                                PopupMenuItem::new(crate::i18n::text("New local terminal"))
+                                    .icon(gpui_kit::assets::IconName::Terminal)
+                                    .disabled(!connected)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = terminal_view.update(cx, |app, cx| {
+                                            app.open_terminal(
+                                                terminal_target.clone(),
+                                                None,
+                                                app.layout.focused,
+                                                true,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            )
+                        })
                         .item(
                             PopupMenuItem::new(crate::i18n::text("Cluster settings…")).on_click(
                                 move |_, _, cx| {

@@ -234,6 +234,8 @@ pub struct ClusterView {
 pub(crate) struct NavigationChanged;
 
 impl EventEmitter<NavigationChanged> for ClusterView {}
+pub(crate) struct LocalTerminalRequested;
+impl EventEmitter<LocalTerminalRequested> for ClusterView {}
 
 /// A resource selection carries the current namespace scope and whether the
 /// user explicitly requested another tab.
@@ -541,6 +543,16 @@ impl ClusterView {
     /// Enough navigation to rebuild a tab after its session is replaced.
     pub(crate) fn navigation(&self) -> (Option<Arc<Kind>>, BTreeSet<String>, Mode) {
         (self.kind.clone(), self.scoped_to.clone(), self.mode)
+    }
+
+    pub(crate) fn local_terminal_namespace(&self) -> Option<String> {
+        match self.mode {
+            Mode::Diagnostics | Mode::Releases => self.only_namespace(),
+            Mode::Objects if self.kind.as_ref().is_some_and(|kind| kind.namespaced) => {
+                self.only_namespace()
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn view_filters(&self, cx: &App) -> crate::table::ViewFilters {

@@ -142,6 +142,26 @@ where
     })
 }
 
+/// Terminal streams belong to the tab entity. Closing the original window
+/// after the tab has moved must not cancel a live process.
+pub fn drain_entity<T: 'static, S: Stream + 'static>(
+    cx: &mut Context<T>,
+    stream: S,
+    mut apply: impl FnMut(&mut T, S::Item, &mut Context<T>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        futures::pin_mut!(stream);
+        while let Some(message) = stream.next().await {
+            if this
+                .update(cx, |view, cx| apply(view, message, cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::Cancellable;

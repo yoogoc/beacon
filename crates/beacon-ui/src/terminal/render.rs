@@ -8,6 +8,66 @@ use gpui_kit::component::{Disableable as _, Icon, input::Escape, spinner::Spinne
 
 impl TerminalView {
     fn session_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if matches!(self.target, Target::Local { .. }) {
+            let message = match &self.state {
+                State::Exited(code) => {
+                    crate::i18n::message("terminal.process_exited", &[("code", code.to_string())])
+                }
+                State::Ended => crate::i18n::text("Session ended"),
+                State::Connecting => crate::i18n::text("Starting local terminal…"),
+                State::Failed(error) => crate::i18n::text(error),
+                _ => return None,
+            };
+            return Some(
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("local-terminal-status")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .when(matches!(self.state, State::Failed(_)), |s| {
+                                s.text_color(cx.theme().tone(Tone::Critical))
+                            })
+                            .child(message),
+                    )
+                    .when(matches!(self.state, State::Failed(_)), |row| {
+                        row.child(
+                            Button::new("local-terminal-open-settings")
+                                .small()
+                                .outline()
+                                .label(crate::i18n::text("Open settings"))
+                                .on_click(|_, _, cx| crate::preferences::workspace(cx)),
+                        )
+                    })
+                    .when(!self.is_active(), |row| {
+                        row.child(
+                            Button::new("reopen-local-terminal")
+                                .small()
+                                .primary()
+                                .label(crate::i18n::text(
+                                    if matches!(self.state, State::Failed(_)) {
+                                        "Retry"
+                                    } else {
+                                        "Reopen"
+                                    },
+                                ))
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.start(window, cx)),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
         let (title, icon, tone) = match &self.state {
             State::Connecting => ("Connecting…", IconName::LoaderCircle, Tone::Progressing),
             State::Ended => (
@@ -199,6 +259,35 @@ impl TerminalView {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
+            .when(matches!(self.target, Target::Local { .. }), |row| {
+                let label = format!(
+                    "{}  {}",
+                    crate::i18n::text("Started in"),
+                    self.local_label()
+                );
+                row.child(
+                    div()
+                        .id("local-terminal-context")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(label.clone())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                .build(window, cx)
+                        }),
+                )
+                .child(
+                    Button::new("local-terminal-settings")
+                        .ghost()
+                        .small()
+                        .icon(IconName::SlidersHorizontal)
+                        .tooltip(crate::i18n::text("Local terminal settings"))
+                        .on_click(|_, _, cx| crate::preferences::workspace(cx)),
+                )
+            })
             .child(
                 Button::new("terminal-find")
                     .ghost()
@@ -236,7 +325,9 @@ impl TerminalView {
                         })),
                 )
             })
-            .child(div().flex_1())
+            .when(matches!(self.target, Target::Pod { .. }), |row| {
+                row.child(div().flex_1())
+            })
             .child(
                 Button::new("terminal-zoom-out")
                     .ghost()

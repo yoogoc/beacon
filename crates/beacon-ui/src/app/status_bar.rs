@@ -245,6 +245,20 @@ impl BeaconApp {
                     0,
                 )
             }
+            Some(TabState::Local(terminal)) => {
+                let tab = &self.tabs[self.active];
+                let session = self.connections.read(cx).sessions.get(&tab.cluster);
+                let tone = session.map_or(Tone::Unknown, |s| {
+                    crate::activity::health_tone(&s.health().borrow())
+                });
+                let status = format!(
+                    "{} · {} · {}",
+                    name.unwrap_or_default(),
+                    crate::i18n::text("Local terminal"),
+                    terminal.read(cx).namespace()
+                );
+                (tone, status, session.map_or(0, |s| s.active_watches()))
+            }
             Some(TabState::Files(files)) => {
                 let files = files.read(cx);
                 let session = &files.session;

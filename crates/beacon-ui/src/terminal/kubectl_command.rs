@@ -32,8 +32,16 @@ fn format_command(argv: &[String], style: Quoting) -> String {
 }
 impl TerminalView {
     fn kubectl_command(&self, cx: &App) -> Result<String, &'static str> {
-        let kubeconfig = crate::sources::kubeconfig_path(self.session.id(), cx);
-        if self.session.id().as_str() != self.session.id().context_name() && kubeconfig.is_none() {
+        let Target::Pod {
+            session,
+            pod,
+            container,
+        } = &self.target
+        else {
+            return Err("Local terminal");
+        };
+        let kubeconfig = crate::sources::kubeconfig_path(session.id(), cx);
+        if session.id().as_str() != session.id().context_name() && kubeconfig.is_none() {
             return Err(
                 "The kubeconfig source is unavailable. Restore it before copying this command.",
             );
@@ -42,16 +50,16 @@ impl TerminalView {
             "kubectl".into(),
             "exec".into(),
             "-it".into(),
-            self.pod.clone(),
+            pod.clone(),
             "-n".into(),
             self.namespace.clone(),
             "--context".into(),
-            self.session.id().context_name().into(),
+            session.id().context_name().into(),
         ];
         if let Some(path) = kubeconfig {
             args.extend(["--kubeconfig".into(), path.to_string_lossy().into_owned()]);
         }
-        if let Some(container) = &self.container {
+        if let Some(container) = container {
             args.extend(["-c".into(), container.clone()]);
         }
         args.push("--".into());

@@ -51,6 +51,7 @@ use gpui_kit::base::ElementExt as _;
 
 mod close_guard;
 mod cluster_export;
+mod local_terminal;
 mod sidebar;
 mod status_bar;
 mod workspace_tabs;
@@ -164,6 +165,17 @@ pub fn init(log_directory: PathBuf, cx: &mut App) {
     cx.set_global(SharedConnections(connections));
     cx.set_global(WorkspaceWindows::default());
     crate::settings::init(cx);
+    if crate::terminal::LOCAL_ENABLED && !cfg!(test) {
+        let root = crate::settings::store(cx)
+            .read(cx)
+            .directory
+            .join("local-terminals");
+        cx.background_executor()
+            .spawn(async move { beacon_kube::local_terminal::cleanup(&root) })
+            .detach();
+        cx.on_app_quit(|_| beacon_kube::local_terminal::wait_for_cleanup())
+            .detach();
+    }
     crate::sources::init(cx);
     crate::preferences::init(cx);
     app_logs::init(log_directory, cx);
@@ -227,7 +239,7 @@ pub fn init(log_directory: PathBuf, cx: &mut App) {
         KeyBinding::new(
             "escape",
             CloseDetail,
-            Some("BeaconWorkspace && !Sheet && !PopupMenu"),
+            Some("BeaconWorkspace && !BeaconTerminal && !Sheet && !PopupMenu"),
         ),
     ]);
     // Contextual terminal bindings must follow globals: GPUI resolves the
@@ -252,7 +264,7 @@ struct Tab {
     initial_mode: Mode,
     state: TabState,
     /// Keep the app's sidebar and tab label in sync with this view's selection.
-    _navigation: Option<Subscription>,
+    _navigation: Option<(Subscription, Subscription)>,
     _resource_requests: Option<Subscription>,
     _files_requests: Option<Subscription>,
     _overview_requests: Option<Subscription>,
@@ -264,6 +276,7 @@ enum TabState {
     Connecting,
     Connected(Entity<ClusterView>),
     Files(Entity<crate::pod_files::FilesView>),
+    Local(Entity<crate::terminal::TerminalView>),
     Failed(String),
 }
 
@@ -376,6 +389,7 @@ pub struct BeaconApp {
     tab_scrolls: HashMap<PaneId, ScrollHandle>,
     layout: Workspace,
     pane_splits: HashMap<u64, Entity<ResizableState>>,
+    terminal_panes: HashMap<PaneId, (PaneId, Pixels)>,
     main_window: bool,
     sidebar_collapsed: bool,
     sidebar_split: Entity<ResizableState>,
@@ -523,6 +537,7 @@ impl BeaconApp {
             tab_scrolls: HashMap::from([(0, ScrollHandle::new())]),
             layout: Workspace::default(),
             pane_splits: HashMap::new(),
+            terminal_panes: HashMap::new(),
             main_window,
             sidebar_collapsed: false,
             sidebar_split,
@@ -655,15 +670,13 @@ impl BeaconApp {
     /// reuses one in the focused pane.
     fn go_to(&mut self, cluster: ClusterId, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_source(&cluster, cx);
-        if self
-            .tabs
-            .get(self.active)
-            .is_some_and(|tab| tab.cluster == cluster)
-        {
+        let matches_cluster =
+            |tab: &Tab| tab.cluster == cluster && !matches!(tab.state, TabState::Local(_));
+        if self.tabs.get(self.active).is_some_and(matches_cluster) {
             return;
         }
         match self.tabs.iter().position(|tab| {
-            tab.cluster == cluster && self.layout.owner(tab.id) == Some(self.layout.focused)
+            matches_cluster(tab) && self.layout.owner(tab.id) == Some(self.layout.focused)
         }) {
             Some(index) => self.activate(index, window, cx),
             None => self.open(cluster, window, cx),
@@ -691,7 +704,7 @@ impl BeaconApp {
                     .initial_kind
                     .as_ref()
                     .is_some_and(|initial| initial.gvk() == kind.gvk()),
-                TabState::Failed(_) | TabState::Files(_) => false,
+                TabState::Failed(_) | TabState::Files(_) | TabState::Local(_) => false,
             }
         };
         let index = self
@@ -765,9 +778,7 @@ impl BeaconApp {
     }
 
     fn disconnect(&mut self, cluster: &ClusterId, window: &mut Window, cx: &mut Context<Self>) {
-        self.connections
-            .update(cx, |state, cx| state.disconnect(cluster, cx));
-        self.sync_connection(cluster, window, cx);
+        self.request_connection_change(cluster.clone(), false, window, cx);
     }
 
     fn resume_connection(&self, cluster: &ClusterId, cx: &mut Context<Self>) {
@@ -779,7 +790,22 @@ impl BeaconApp {
     }
 
     fn reconnect(&mut self, cluster: ClusterId, window: &mut Window, cx: &mut Context<Self>) {
-        self.disconnect(&cluster, window, cx);
+        self.request_connection_change(cluster, true, window, cx);
+    }
+
+    fn change_connection(
+        &mut self,
+        cluster: ClusterId,
+        reconnect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connections
+            .update(cx, |state, cx| state.disconnect(&cluster, cx));
+        self.sync_connection(&cluster, window, cx);
+        if !reconnect {
+            return;
+        }
         self.resume_connection(&cluster, cx);
         if !self.tabs.iter().any(|tab| tab.cluster == cluster)
             && !cx
@@ -922,6 +948,13 @@ impl BeaconApp {
             self.quit_prompt_open = false;
         }
         for index in indices {
+            if let TabState::Local(terminal) = &self.tabs[index].state {
+                if session.is_none() {
+                    terminal.update(cx, |view, cx| view.stop_local(cx));
+                }
+                // Reconnection never relaunches a local command.
+                continue;
+            }
             if let Some(session) = &session {
                 if !matches!(
                     self.tabs[index].state,
@@ -1081,6 +1114,10 @@ impl BeaconApp {
     }
 
     fn bind_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let TabState::Local(view) = &self.tabs[index].state {
+            view.update(cx, |v, cx| v.bind_window(window, cx));
+            return;
+        }
         if let TabState::Files(files) = &self.tabs[index].state {
             files.update(cx, |view, cx| view.bind_window(window, cx));
             return;
@@ -1148,7 +1185,17 @@ impl BeaconApp {
             },
         );
         self.tabs[index]._files_requests = Some(files_requests);
-        self.tabs[index]._navigation = Some(navigation);
+        let terminals = cx.subscribe_in(
+            &view,
+            window,
+            move |app, _, _: &crate::cluster::LocalTerminalRequested, window, cx| {
+                if let Some(index) = app.index_of(id) {
+                    app.activate(index, window, cx);
+                    app.terminal_from_active(window, cx);
+                }
+            },
+        );
+        self.tabs[index]._navigation = Some((navigation, terminals));
         self.tabs[index]._resource_requests = Some(resource_requests);
         self.tabs[index]._overview_requests = Some(overview_requests);
         cx.notify();
@@ -1162,6 +1209,9 @@ impl BeaconApp {
         self.reveal_source(&self.tabs[index].cluster.clone(), cx);
         self.layout.select(id);
         self.sync_layout(window, cx);
+        if matches!(self.tabs[index].state, TabState::Local(_)) {
+            self.focus_tab(window, cx);
+        }
     }
 
     fn sync_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1174,6 +1224,8 @@ impl BeaconApp {
             .and_then(|id| self.index_of(id))
             .unwrap_or(0);
         let panes = self.layout.panes();
+        self.terminal_panes
+            .retain(|pane, _| self.layout.pane(*pane).is_some());
         self.tab_scrolls
             .retain(|id, _| panes.iter().any(|pane| &pane.id == id));
         for pane in &panes {
@@ -1183,6 +1235,15 @@ impl BeaconApp {
             }
         }
         for tab in &self.tabs {
+            if let TabState::Local(view) = &tab.state {
+                // A terminal remains visible in another pane. Don't keep
+                // sending keystrokes to it after workspace focus moves.
+                if self.layout.active() != Some(tab.id) && view.focus_handle(cx).is_focused(window)
+                {
+                    self.focus.focus(window, cx);
+                }
+                view.update(cx, |v, cx| v.set_visible(self.layout.visible(tab.id), cx));
+            }
             if let TabState::Connected(view) = &tab.state {
                 view.update(cx, |view, cx| {
                     view.set_visible(self.layout.visible(tab.id), window, cx)
@@ -1209,8 +1270,8 @@ impl BeaconApp {
         tab._files_requests = None;
         tab._overview_requests = None;
         self.layout.remove(id);
-        self.focus.focus(window, cx);
         self.sync_layout(window, cx);
+        self.focus_tab(window, cx);
         Some(tab)
     }
 
@@ -1245,7 +1306,7 @@ impl BeaconApp {
         ) {
             self.sync_connection(&cluster, window, cx);
         }
-        self.focus.focus(window, cx);
+        self.focus_tab(window, cx);
         window.activate_window();
     }
 
@@ -1267,6 +1328,16 @@ impl BeaconApp {
             .copied();
         let tab = &self.tabs[index];
         let cluster = tab.cluster.clone();
+        if let TabState::Local(terminal) = &tab.state {
+            return self.open_terminal(
+                cluster,
+                Some(terminal.read(cx).namespace().to_owned()),
+                pane,
+                false,
+                window,
+                cx,
+            );
+        }
         let namespace = tab.namespace.clone();
         let files_object = tab.files_object.clone();
         let (kind, scope, mode, filters) = match &tab.state {
@@ -1432,7 +1503,7 @@ impl BeaconApp {
                         .move_tab(id, target.pane, target.before, target.split)
                     {
                         app.sync_layout(window, cx);
-                        app.focus.focus(window, cx);
+                        app.focus_tab(window, cx);
                     }
                 });
             });
@@ -1802,6 +1873,10 @@ impl BeaconApp {
                 self.go_to(id, window, cx);
                 return;
             }
+            Choice::Action(palette::Action::LocalTerminal) => {
+                self.terminal_from_active(window, cx);
+                return;
+            }
             Choice::Action(palette::Action::NewTab) => {
                 self.new_tab(window, cx);
                 return;
@@ -1864,6 +1939,7 @@ impl BeaconApp {
                 | palette::Action::OpenAppLogs
                 | palette::Action::OpenShortcuts
                 | palette::Action::NewTab
+                | palette::Action::LocalTerminal
                 | palette::Action::SplitRight
                 | palette::Action::SplitDown
                 | palette::Action::DetachTab

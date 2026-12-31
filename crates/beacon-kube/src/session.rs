@@ -95,6 +95,8 @@ pub struct ClusterSession {
     write_client: Client,
     connection: crate::connection::ConnectionOptions,
     transport: crate::connection::Transport,
+    pub(crate) local_config: Option<Arc<kube::config::Kubeconfig>>,
+    pub(crate) disconnected: watch_channel::Sender<bool>,
     #[cfg(any(test, feature = "test-support"))]
     files_program: Option<std::path::PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
@@ -129,10 +131,13 @@ impl ClusterSession {
             runtime.clone(),
             health.clone(),
         ));
-        let config = serde_json::from_value(serde_json::json!({"apiVersion":"v1","kind":"Config","clusters":[{"name":"fixture","cluster":{"server":server}}],"contexts":[{"name":id.as_str(),"context":{"cluster":"fixture","user":"fixture"}}],"users":[{"name":"fixture","user":{}}],"current-context":id.as_str()})).expect("fixture kubeconfig");
+        let config = serde_json::from_value(serde_json::json!({"apiVersion":"v1","kind":"Config","clusters":[{"name":"fixture","cluster":{"server":server}}],"contexts":[{"name":id.context_name(),"context":{"cluster":"fixture","user":"fixture"}}],"users":[{"name":"fixture","user":{}}],"current-context":id.context_name()})).expect("fixture kubeconfig");
+        let local_config = crate::sources::export::select(&config, id.context_name())
+            .ok()
+            .map(Arc::new);
         let transport = crate::connection::Transport::new(
             config,
-            id.as_str(),
+            id.context_name(),
             crate::connection::Proxy::Direct,
         )
         .expect("isolated fixture transport");
@@ -144,6 +149,8 @@ impl ClusterSession {
             write_client,
             connection: crate::connection::ConnectionOptions::default(),
             transport,
+            local_config,
+            disconnected: watch_channel::channel(false).0,
             #[cfg(any(test, feature = "test-support"))]
             files_program: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -213,6 +220,9 @@ impl ClusterSession {
                 context: id.to_string(),
                 diagnosis,
             })?;
+        let local_config = crate::sources::export::select(&config_copy, &context)
+            .ok()
+            .map(Arc::new);
         let transport = crate::connection::Transport::new(
             config_copy.clone(),
             &context,
@@ -272,6 +282,8 @@ impl ClusterSession {
             write_client,
             connection,
             transport,
+            local_config,
+            disconnected: watch_channel::channel(false).0,
             #[cfg(any(test, feature = "test-support"))]
             files_program: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -678,6 +690,18 @@ impl ClusterSession {
         .await
     }
 
+    pub fn local_terminal(
+        &self,
+        command: String,
+        namespace: String,
+        directory: std::path::PathBuf,
+    ) -> (
+        crate::Terminal,
+        impl futures::Stream<Item = crate::TerminalEvent> + use<>,
+    ) {
+        crate::local_terminal::open(self, &self.runtime, command, namespace, directory)
+    }
+
     pub fn terminal(
         &self,
         namespace: String,
@@ -692,7 +716,7 @@ impl ClusterSession {
             self.client.clone(),
             &self.runtime,
             crate::terminal::Target {
-                context: self.id.to_string(),
+                context: self.id.context_name().to_owned(),
                 namespace,
                 pod,
                 container,
@@ -972,6 +996,7 @@ impl ClusterSession {
     /// End the session's persistent network work even if an in-flight read
     /// still holds an Arc. A reconnect must build a fresh session.
     pub fn disconnect(&self) {
+        self.disconnected.send_replace(true);
         self.registry.stop_all();
         self.forwards.stop_all();
     }

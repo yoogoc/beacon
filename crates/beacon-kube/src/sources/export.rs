@@ -64,19 +64,17 @@ fn read_reference(path: &str, field: &'static str) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
-/// Source loading has already resolved paths relative to each original file.
-/// Minimize before reading references, so unrelated users and clusters are never
-/// exported or accessed. Inline data takes precedence over stale file references.
-pub fn standalone(target: &ConnectionConfig) -> Result<Kubeconfig, Failure> {
-    let config = &target.config;
+/// Select first, before accessing any file references. Interactive terminals
+/// retain paths for credential rotation, standalone exports inline them.
+pub(crate) fn select(config: &Kubeconfig, name: &str) -> Result<Kubeconfig, Failure> {
     let context = config
         .contexts
         .iter()
-        .find(|named| named.name == target.context && named.context.is_some())
+        .find(|named| named.name == name && named.context.is_some())
         .cloned()
         .ok_or(Failure::Context)?;
     let body = context.context.as_ref().ok_or(Failure::Context)?;
-    let mut cluster = config
+    let cluster = config
         .clusters
         .iter()
         .find(|named| named.name == body.cluster && named.cluster.is_some())
@@ -84,12 +82,28 @@ pub fn standalone(target: &ConnectionConfig) -> Result<Kubeconfig, Failure> {
         .ok_or(Failure::Cluster)?;
     let mut users = Vec::new();
     if let Some(name) = body.user.as_ref().filter(|name| !name.is_empty()) {
-        let mut user = config
+        let user = config
             .auth_infos
             .iter()
             .find(|named| &named.name == name && named.auth_info.is_some())
             .cloned()
             .ok_or(Failure::User)?;
+        users.push(user);
+    }
+    Ok(Kubeconfig {
+        api_version: Some("v1".into()),
+        kind: Some("Config".into()),
+        current_context: Some(name.to_owned()),
+        contexts: vec![context],
+        clusters: vec![cluster],
+        auth_infos: users,
+        ..Kubeconfig::default()
+    })
+}
+
+pub fn standalone(target: &ConnectionConfig) -> Result<Kubeconfig, Failure> {
+    let mut config = select(&target.config, &target.context)?;
+    for user in &mut config.auth_infos {
         let auth = user.auth_info.as_mut().ok_or(Failure::User)?;
         if auth.client_certificate_data.is_none()
             && let Some(path) = &auth.client_certificate
@@ -113,8 +127,8 @@ pub fn standalone(target: &ConnectionConfig) -> Result<Kubeconfig, Failure> {
             auth.token = Some(token.trim().to_owned().into());
         }
         auth.token_file = None;
-        users.push(user);
     }
+    let cluster = &mut config.clusters[0];
     let body = cluster.cluster.as_mut().ok_or(Failure::Cluster)?;
     if body.certificate_authority_data.is_none()
         && let Some(path) = &body.certificate_authority
@@ -123,15 +137,7 @@ pub fn standalone(target: &ConnectionConfig) -> Result<Kubeconfig, Failure> {
             Some(STANDARD.encode(read_reference(path, "certificate-authority")?));
     }
     body.certificate_authority = None;
-    Ok(Kubeconfig {
-        api_version: Some("v1".into()),
-        kind: Some("Config".into()),
-        current_context: Some(target.context.clone()),
-        contexts: vec![context],
-        clusters: vec![cluster],
-        auth_infos: users,
-        ..Kubeconfig::default()
-    })
+    Ok(config)
 }
 
 /// Stage owner-only output beside its destination. Failed reads/serialization

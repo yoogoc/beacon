@@ -31,6 +31,8 @@ pub enum TerminalEvent {
     Output(Vec<u8>),
     /// The shell exited, which ends the session.
     Closed,
+    /// Exit status of a local PTY program.
+    Exited(u32),
     Failed(String),
 }
 
@@ -38,7 +40,7 @@ pub enum TerminalEvent {
 /// container stream instead of buffering megabytes in memory.
 const EVENT_CHANNEL_CAPACITY: usize = 128;
 
-struct Events {
+pub(crate) struct Events {
     receiver: mpsc::Receiver<TerminalEvent>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -170,112 +172,148 @@ pub(crate) fn attach_with_transport(
         pod,
         container,
     } = target;
-    let (input_tx, mut input_rx) = mpsc::unbounded::<Vec<u8>>();
-    let (resize_tx, mut resize_rx) = mpsc::unbounded::<(u16, u16)>();
-    let (mut events_tx, events_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    session(
+        runtime,
+        move |mut input_rx, mut resize_rx, mut events_tx| async move {
+            let api: Api<Pod> = Api::namespaced(client, &namespace);
 
-    let task = runtime.spawn(async move {
-        let api: Api<Pod> = Api::namespaced(client, &namespace);
+            let mut params = AttachParams::interactive_tty();
+            if let Some(container) = &container {
+                params = params.container(container);
+            }
 
-        let mut params = AttachParams::interactive_tty();
-        if let Some(container) = &container {
-            params = params.container(container);
-        }
-
-        let mut process = match tokio::time::timeout(Duration::from_secs(30), api.exec(&pod, command.clone(), &params)).await {
-            Ok(Ok(process)) => process,
-            Ok(Err(error)) if can_fallback(&error) => {
-                tracing::info!(%context, %namespace, %pod, %error, "WebSocket exec refused; falling back to kubectl/SPDY");
-                let target = crate::kubectl::Target {
-                    context: &context, namespace: &namespace, pod: &pod, container: container.as_deref(), transport: &transport,
-                };
-                if let Err(error) = crate::kubectl::attach(target, &command, &mut input_rx, &mut resize_rx, &mut events_tx).await {
-                    let _ = events_tx.send(TerminalEvent::Failed(error)).await;
+            let mut process = match tokio::time::timeout(
+                Duration::from_secs(30),
+                api.exec(&pod, command.clone(), &params),
+            )
+            .await
+            {
+                Ok(Ok(process)) => process,
+                Ok(Err(error)) if can_fallback(&error) => {
+                    tracing::info!(%context, %namespace, %pod, %error, "WebSocket exec refused; falling back to kubectl/SPDY");
+                    let target = crate::kubectl::Target {
+                        context: &context,
+                        namespace: &namespace,
+                        pod: &pod,
+                        container: container.as_deref(),
+                        transport: &transport,
+                    };
+                    if let Err(error) = crate::kubectl::attach(
+                        target,
+                        &command,
+                        &mut input_rx,
+                        &mut resize_rx,
+                        &mut events_tx,
+                    )
+                    .await
+                    {
+                        let _ = events_tx.send(TerminalEvent::Failed(error)).await;
+                    }
+                    return;
                 }
-                return;
-            }
-            Ok(Err(error)) => {
-                let _ = events_tx.send(TerminalEvent::Failed(crate::error::diagnose(&error))).await;
-                return;
-            }
-            Err(_) => {
-                let _ = events_tx.send(TerminalEvent::Failed("Timed out after 30s while connecting to the container. Check the cluster connection and try again.".into())).await;
-                return;
-            }
-        };
+                Ok(Err(error)) => {
+                    let _ = events_tx
+                        .send(TerminalEvent::Failed(crate::error::diagnose(&error)))
+                        .await;
+                    return;
+                }
+                Err(_) => {
+                    let _ = events_tx.send(TerminalEvent::Failed("Timed out after 30s while connecting to the container. Check the cluster connection and try again.".into())).await;
+                    return;
+                }
+            };
 
-        let (Some(mut stdin), Some(mut stdout)) = (process.stdin(), process.stdout()) else {
-            let _ = events_tx
-                .send(TerminalEvent::Failed(
-                    "the API server did not open a terminal".to_string(),
-                ))
-                .await;
-            return;
-        };
-        let mut sizes = process.terminal_size();
-        // The exec status is the only place a shell that could not *start* is
-        // reported. Without it a distroless container -- which has no shell at
-        // all -- produces a pane that opens and closes with nothing said.
-        let status = process.take_status();
-        if events_tx.send(TerminalEvent::Connected).await.is_err() {
-            return;
-        }
+            let (Some(mut stdin), Some(mut stdout)) = (process.stdin(), process.stdout()) else {
+                let _ = events_tx
+                    .send(TerminalEvent::Failed(
+                        "the API server did not open a terminal".to_string(),
+                    ))
+                    .await;
+                return;
+            };
+            let mut sizes = process.terminal_size();
+            // The exec status is the only place a shell that could not *start* is
+            // reported. Without it a distroless container -- which has no shell at
+            // all -- produces a pane that opens and closes with nothing said.
+            let status = process.take_status();
+            if events_tx.send(TerminalEvent::Connected).await.is_err() {
+                return;
+            }
 
-        let mut chunk = [0u8; 8192];
-        loop {
-            tokio::select! {
-                read = stdout.read(&mut chunk) => match read {
-                    Ok(0) => break,
-                    Err(error) => {
-                        let _ = events_tx.send(TerminalEvent::Failed(error.to_string())).await;
-                        return;
-                    }
-                    Ok(read) => {
-                        if events_tx
-                            .send(TerminalEvent::Output(chunk[..read].to_vec()))
-                            .await
-                            .is_err()
-                        {
-                            // The pane is gone. Dropping everything here closes
-                            // the WebSocket, which is what ends the shell.
-                            return;
-                        }
-                    }
-                },
-                typed = futures::StreamExt::next(&mut input_rx) => match typed {
-                    Some(bytes) => {
-                        if let Err(error) = stdin.write_all(&bytes).await {
+            let mut chunk = [0u8; 8192];
+            loop {
+                tokio::select! {
+                    read = stdout.read(&mut chunk) => match read {
+                        Ok(0) => break,
+                        Err(error) => {
                             let _ = events_tx.send(TerminalEvent::Failed(error.to_string())).await;
                             return;
                         }
-                        let _ = stdin.flush().await;
-                    }
-                    None => return,
-                },
-                size = futures::StreamExt::next(&mut resize_rx) => {
-                    match (size, sizes.as_mut()) {
-                        (Some((columns, rows)), Some(sizes)) => { let _ = send_size(sizes, columns, rows).await; }
-                        (None, _) => return,
-                        _ => {},
+                        Ok(read) => {
+                            if events_tx
+                                .send(TerminalEvent::Output(chunk[..read].to_vec()))
+                                .await
+                                .is_err()
+                            {
+                                // The pane is gone. Dropping everything here closes
+                                // the WebSocket, which is what ends the shell.
+                                return;
+                            }
+                        }
+                    },
+                    typed = futures::StreamExt::next(&mut input_rx) => match typed {
+                        Some(bytes) => {
+                            if let Err(error) = stdin.write_all(&bytes).await {
+                                let _ = events_tx.send(TerminalEvent::Failed(error.to_string())).await;
+                                return;
+                            }
+                            let _ = stdin.flush().await;
+                        }
+                        None => return,
+                    },
+                    size = futures::StreamExt::next(&mut resize_rx) => {
+                        match (size, sizes.as_mut()) {
+                            (Some((columns, rows)), Some(sizes)) => { let _ = send_size(sizes, columns, rows).await; }
+                            (None, _) => return,
+                            _ => {},
+                        }
                     }
                 }
             }
-        }
 
-        let failure = match status {
-            Some(status) => status.await.and_then(failure_message),
-            None => None,
-        };
-        let transport_failure = process.join().await.err().map(|error| crate::error::diagnose(&error));
+            let failure = match status {
+                Some(status) => status.await.and_then(failure_message),
+                None => None,
+            };
+            let transport_failure = process
+                .join()
+                .await
+                .err()
+                .map(|error| crate::error::diagnose(&error));
 
-        let _ = events_tx
-            .send(match failure.or(transport_failure) {
-                Some(failure) => TerminalEvent::Failed(failure),
-                None => TerminalEvent::Closed,
-            })
-            .await;
-    });
+            let _ = events_tx
+                .send(match failure.or(transport_failure) {
+                    Some(failure) => TerminalEvent::Failed(failure),
+                    None => TerminalEvent::Closed,
+                })
+                .await;
+        },
+    )
+}
 
+pub(crate) fn session<F: Future<Output = ()> + Send + 'static>(
+    runtime: &tokio::runtime::Handle,
+    run: impl FnOnce(
+        mpsc::UnboundedReceiver<Vec<u8>>,
+        mpsc::UnboundedReceiver<(u16, u16)>,
+        mpsc::Sender<TerminalEvent>,
+    ) -> F,
+) -> (Terminal, Events) {
+    let (input_tx, input_rx) = mpsc::unbounded::<Vec<u8>>();
+    let (resize_tx, resize_rx) = mpsc::unbounded::<(u16, u16)>();
+    let (events_tx, events_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+
+    let task = runtime.spawn(run(input_rx, resize_rx, events_tx));
     (
         Terminal {
             input: input_tx,

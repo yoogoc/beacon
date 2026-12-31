@@ -38,7 +38,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::bridge::drain_into;
+use crate::bridge::drain_entity;
 use crate::theme::{BeaconTheme as _, Tone};
 
 /// The grid's starting size. Corrected from the pane's real size on the first
@@ -118,6 +118,7 @@ enum State {
     Connecting,
     Running,
     Ended,
+    Exited(u32),
     Failed(String),
 }
 
@@ -138,12 +139,24 @@ impl EventListener for Replies {
     }
 }
 
-pub struct TerminalView {
-    session: Arc<ClusterSession>,
-    namespace: String,
-    pod: String,
-    container: Option<String>,
+pub(crate) const LOCAL_ENABLED: bool = !cfg!(feature = "app-store");
 
+enum Target {
+    Pod {
+        session: Arc<ClusterSession>,
+        pod: String,
+        container: Option<String>,
+    },
+    Local {
+        cluster: beacon_kube::ClusterId,
+        origin: String,
+    },
+}
+
+pub struct TerminalView {
+    target: Target,
+    namespace: String,
+    visible: bool,
     term: Term<Replies>,
     replies: Replies,
     parser: Processor,
@@ -225,6 +238,43 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(
+            Target::Pod {
+                session,
+                pod,
+                container,
+            },
+            namespace,
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn local(
+        cluster: beacon_kube::ClusterId,
+        namespace: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::build(
+            Target::Local {
+                cluster,
+                origin: String::new(),
+            },
+            namespace,
+            window,
+            cx,
+        );
+        view.start(window, cx);
+        view
+    }
+
+    fn build(
+        target: Target,
+        namespace: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let size = Size {
             columns: COLUMNS,
             rows: ROWS,
@@ -236,10 +286,8 @@ impl TerminalView {
         let replies = Replies::default();
 
         let search_input = cx.new(|cx| crate::i18n::input("Find in terminal", window, cx));
-        let search_subscription = cx.subscribe_in(
-            &search_input,
-            window,
-            |view, input, event: &InputEvent, _, cx| {
+        let search_subscription =
+            cx.subscribe(&search_input, |view, input, event: &InputEvent, cx| {
                 match event {
                     InputEvent::Change => {
                         view.search.query = input.read(cx).value().to_string();
@@ -251,32 +299,12 @@ impl TerminalView {
                     _ => return,
                 }
                 cx.notify();
-            },
-        );
+            });
         let focus = cx.focus_handle();
-        let focused = cx.on_focus(&focus, window, |view, _, _| {
-            if view.term.mode().contains(TermMode::FOCUS_IN_OUT)
-                && let Some(shell) = &view.shell
-            {
-                shell.send(b"\x1b[I".to_vec());
-            }
-        });
-        let blurred = cx.on_blur(&focus, window, |view, _, cx| {
-            view.selecting = false;
-            view.scrollbar_drag = None;
-            view.composition.clear();
-            if view.term.mode().contains(TermMode::FOCUS_IN_OUT)
-                && let Some(shell) = &view.shell
-            {
-                shell.send(b"\x1b[O".to_vec());
-            }
-            cx.notify();
-        });
-        let this = Self {
-            session,
+        let mut this = Self {
+            target,
             namespace,
-            pod,
-            container,
+            visible: true,
             term: Term::new(config, &size, replies.clone()),
             replies,
             parser: Processor::new(),
@@ -299,11 +327,68 @@ impl TerminalView {
             wheel_remainder: 0.,
             search: Default::default(),
             search_input,
-            _subscriptions: vec![search_subscription, focused, blurred],
+            _subscriptions: vec![search_subscription],
             _output: None,
         };
+        this.bind_window(window, cx);
         this.focus.focus(window, cx);
         this
+    }
+
+    pub(crate) fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions.truncate(1);
+        let focused = cx.on_focus(&self.focus, window, |view, _, _| {
+            if view.term.mode().contains(TermMode::FOCUS_IN_OUT)
+                && let Some(shell) = &view.shell
+            {
+                shell.send(b"\x1b[I".to_vec());
+            }
+        });
+        let blurred = cx.on_blur(&self.focus, window, |view, _, cx| {
+            view.selecting = false;
+            view.scrollbar_drag = None;
+            view.composition.clear();
+            if view.term.mode().contains(TermMode::FOCUS_IN_OUT)
+                && let Some(shell) = &view.shell
+            {
+                shell.send(b"\x1b[O".to_vec());
+            }
+            cx.notify();
+        });
+        self._subscriptions.extend([focused, blurred]);
+    }
+
+    pub(crate) fn local_label(&self) -> String {
+        let Target::Local { cluster, origin } = &self.target else {
+            return String::new();
+        };
+        format!(
+            "{} / {} · {}",
+            cluster.context_name(),
+            self.namespace,
+            origin
+        )
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible != visible {
+            self.visible = visible;
+            if visible {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn stop_local(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.target, Target::Local { .. }) && self.is_active() {
+            self._output = None;
+            self.finish(State::Ended);
+            cx.notify();
+        }
     }
 
     /// What to exec: whatever was typed, or the fallback chain.
@@ -337,7 +422,8 @@ impl TerminalView {
     /// WebSocket -- so this doubles as "try a different shell", which is the
     /// whole reason the command is editable.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.container_stopped {
+        if self.container_stopped || matches!(self.target, Target::Local { .. }) && self.is_active()
+        {
             return;
         }
         let size = Size {
@@ -364,41 +450,87 @@ impl TerminalView {
         self.search.dirty = true;
         self.state = State::Connecting;
 
-        let command = self.command(cx);
-        tracing::info!(context = %self.session.id(), namespace = %self.namespace, pod = %self.pod, ?command, "opening a shell");
-
-        let (shell, output) = self.session.terminal(
-            self.namespace.clone(),
-            self.pod.clone(),
-            self.container.clone(),
-            command,
-        );
-        self.shell = Some(shell);
-        if let Some(shell) = &self.shell {
-            shell.resize(size.columns as u16, size.rows as u16);
+        match &mut self.target {
+            Target::Pod {
+                session,
+                pod,
+                container,
+            } => {
+                let session = session.clone();
+                let pod = pod.clone();
+                let container = container.clone();
+                let (shell, output) =
+                    session.terminal(self.namespace.clone(), pod, container, self.command(cx));
+                self.attach(shell, output, cx);
+            }
+            Target::Local { cluster, origin } => {
+                let Some(session) = cx
+                    .global::<crate::connections::SharedConnections>()
+                    .0
+                    .read(cx)
+                    .sessions
+                    .get(cluster)
+                    .cloned()
+                    .filter(|_| LOCAL_ENABLED)
+                else {
+                    self.finish(State::Failed(
+                        "Connect to this cluster before opening a local terminal.".into(),
+                    ));
+                    cx.notify();
+                    return;
+                };
+                let source = crate::sources::store(cx)
+                    .read(cx)
+                    .labels
+                    .get(cluster)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if cluster.as_str() == cluster.context_name() {
+                            crate::i18n::text("System kubeconfig").to_string()
+                        } else {
+                            cluster.as_str().to_owned()
+                        }
+                    });
+                let host = url::Url::parse(session.server())
+                    .ok()
+                    .map(|url| url[url::Position::BeforeHost..url::Position::AfterPort].to_owned())
+                    .unwrap_or_default();
+                *origin = format!("{source} · {host}");
+                let store = crate::settings::store(cx);
+                let settings = store.read(cx);
+                let (shell, output) = session.local_terminal(
+                    settings.preferences.local_terminal.command.clone(),
+                    self.namespace.clone(),
+                    settings.directory.join("local-terminals"),
+                );
+                self.attach(shell, output, cx);
+            }
         }
-
-        self._output = Some(drain_into(
-            cx,
-            output,
-            |view, event, _window, cx| {
-                match event {
-                    TerminalEvent::Connected => view.state = State::Running,
-                    TerminalEvent::Output(bytes) => view.feed(&bytes, cx),
-                    TerminalEvent::Closed => view.finish(State::Ended),
-                    TerminalEvent::Failed(error) => {
-                        tracing::warn!(pod = %view.pod, %error, "shell failed");
-                        view.finish(State::Failed(error));
-                    }
-                }
-                cx.notify();
-            },
-            window,
-        ));
-
         self.focus.focus(window, cx);
 
         cx.notify();
+    }
+
+    fn attach(
+        &mut self,
+        shell: Session,
+        output: impl futures::Stream<Item = TerminalEvent> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        shell.resize(self.term.columns() as u16, self.term.screen_lines() as u16);
+        self.shell = Some(shell);
+        self._output = Some(drain_entity(cx, output, |view, event, cx| {
+            match event {
+                TerminalEvent::Connected => view.state = State::Running,
+                TerminalEvent::Output(bytes) => view.feed(&bytes, cx),
+                TerminalEvent::Closed => view.finish(State::Ended),
+                TerminalEvent::Exited(code) => view.finish(State::Exited(code)),
+                TerminalEvent::Failed(error) => view.finish(State::Failed(error)),
+            }
+            if view.visible {
+                cx.notify();
+            }
+        }));
     }
 
     /// Keep the transcript available, but stop presenting a live input target.
