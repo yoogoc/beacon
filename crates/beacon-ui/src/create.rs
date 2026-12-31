@@ -1,9 +1,13 @@
 //! Creates one resource from an editable YAML manifest.
 
+#[cfg(all(test, feature = "ui-tests"))]
+mod interaction_tests;
+
 use crate::scroll::OverflowScrollbars as _;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use beacon_kube::{ClusterSession, DynamicObject, Kind, ops};
+use futures::FutureExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -13,6 +17,8 @@ use serde_json::{Value, json};
 use crate::bridge::Bridge;
 use crate::theme::{BeaconTheme as _, Tone};
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(crate) enum CreateEvent {
     Created(Box<DynamicObject>),
     Cancelled,
@@ -21,7 +27,9 @@ pub(crate) enum CreateEvent {
 enum Status {
     Idle,
     Reviewing,
-    Running { dry_run: bool },
+    Running { dry_run: bool, _task: Task<()> },
+    TimedOut { dry_run: bool },
+    Stopped,
     Validated,
     Failed(String),
 }
@@ -33,7 +41,6 @@ pub(crate) struct CreateView {
     assistance: Entity<crate::yaml_assistance::YamlAssistance>,
     baseline: String,
     status: Status,
-    _operation: Option<Task<()>>,
     _review: Option<Task<()>>,
     _changes: Subscription,
 }
@@ -76,7 +83,6 @@ impl CreateView {
             editor,
             assistance,
             status: Status::Idle,
-            _operation: None,
             _review: None,
             _changes: changes,
         }
@@ -186,27 +192,53 @@ impl CreateView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.status = Status::Running { dry_run };
-        cx.notify();
         let session = self.session.clone();
         let kind = (*self.kind).clone();
-        let creating =
-            Bridge::global(cx).run(async move { session.create(kind, manifest, dry_run).await });
-        self._operation = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = creating.await;
+        // Bound the whole operation, including permission and credential checks.
+        // Prefer an already available response when both futures are ready.
+        let creating = Bridge::global(cx).run_cancellable(session.create(kind, manifest, dry_run));
+        let deadline = cx.background_executor().timer(REQUEST_TIMEOUT);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = futures::select_biased! {
+                result = creating.result().fuse() => Some(result),
+                _ = deadline.fuse() => None,
+            };
             let _ = this.update(cx, |view, cx| {
                 view.status = match result {
-                    Ok(Ok(object)) if !dry_run => {
+                    Some(Ok(Ok(object))) if !dry_run => {
                         cx.emit(CreateEvent::Created(Box::new(object)));
                         Status::Idle
                     }
-                    Ok(Ok(_)) => Status::Validated,
-                    Ok(Err(error)) => Status::Failed(error.user_message()),
-                    Err(error) => Status::Failed(error.to_string()),
+                    Some(Ok(Ok(_))) => Status::Validated,
+                    Some(Ok(Err(error))) => Status::Failed(error.user_message()),
+                    Some(Err(error)) => Status::Failed(error.to_string()),
+                    None => {
+                        tracing::warn!(kind = %view.kind.resource.kind, dry_run, "resource creation request timed out");
+                        Status::TimedOut { dry_run }
+                    }
                 };
                 cx.notify();
             });
-        }));
+        });
+        self.status = Status::Running {
+            dry_run,
+            _task: task,
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn stop_waiting(&mut self, cx: &mut Context<Self>) {
+        let Status::Running { dry_run, .. } = self.status else {
+            return;
+        };
+        // Leaving Running drops both the foreground callback and its cancellable
+        // request. The API server may already have committed a real POST.
+        self.status = if dry_run {
+            Status::Idle
+        } else {
+            Status::Stopped
+        };
+        cx.notify();
     }
 
     fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,21 +266,40 @@ impl Render for CreateView {
         let (tone, message) = match &self.status {
             Status::Reviewing => (
                 Tone::Progressing,
-                "Preparing YAML changes for review…".into(),
+                crate::i18n::text("Preparing YAML changes for review…"),
             ),
             Status::Idle => (
                 Tone::Unknown,
-                "Edit one resource manifest. Existing names are refused.".to_string(),
+                crate::i18n::text("Edit one resource manifest. Existing names are refused."),
             ),
-            Status::Running { dry_run: true } => {
-                (Tone::Progressing, "Validating with the API server…".into())
+            Status::Running { dry_run: true, .. } => (
+                Tone::Progressing,
+                crate::i18n::text("Validating with the API server…"),
+            ),
+            Status::Running { dry_run: false, .. } => {
+                (Tone::Progressing, crate::i18n::text("Creating resource…"))
             }
-            Status::Running { dry_run: false } => (Tone::Progressing, "Creating resource…".into()),
+            Status::TimedOut { dry_run: true } => (
+                Tone::Warning,
+                crate::i18n::text("Validation timed out. No resource was saved."),
+            ),
+            Status::TimedOut { dry_run: false } => (
+                Tone::Warning,
+                crate::i18n::text(
+                    "Creation timed out. Check whether the resource exists before retrying.",
+                ),
+            ),
+            Status::Stopped => (
+                Tone::Warning,
+                crate::i18n::text(
+                    "Stopped waiting. Check whether the resource exists before retrying.",
+                ),
+            ),
             Status::Validated => (
                 Tone::Healthy,
-                "Server validation passed. No resource was saved.".into(),
+                crate::i18n::text("Server validation passed. No resource was saved."),
             ),
-            Status::Failed(error) => (Tone::Critical, error.clone()),
+            Status::Failed(error) => (Tone::Critical, error.clone().into()),
         };
         let scope = self
             .manifest(cx)
@@ -366,7 +417,13 @@ impl Render for CreateView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
+                            .child(if matches!(self.status, Status::Running { .. }) {
+                                Button::new("stop-create-request")
+                                    .small()
+                                    .ghost()
+                                    .label(crate::i18n::text("Stop waiting"))
+                                    .on_click(cx.listener(|view, _, _, cx| view.stop_waiting(cx)))
+                            } else {
                                 Button::new("cancel-create-resource")
                                     .small()
                                     .ghost()
@@ -374,8 +431,8 @@ impl Render for CreateView {
                                     .disabled(running)
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(CreateEvent::Cancelled)),
-                                    ),
-                            )
+                                    )
+                            })
                             .child(
                                 Button::new("validate-create-resource")
                                     .small()
@@ -393,8 +450,10 @@ impl Render for CreateView {
                                     .small()
                                     .primary()
                                     .label(crate::i18n::text(
-                                        if matches!(self.status, Status::Running { dry_run: false })
-                                        {
+                                        if matches!(
+                                            self.status,
+                                            Status::Running { dry_run: false, .. }
+                                        ) {
                                             "Creating…"
                                         } else {
                                             "Create"

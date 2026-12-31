@@ -408,6 +408,18 @@
     "en": "Creating resource…",
     "zh-CN": "正在创建资源…"
   },
+  "resources.validation_timed_out": {
+    "en": "Validation timed out. No resource was saved.",
+    "zh-CN": "验证超时，未保存资源。"
+  },
+  "resources.create_timed_out": {
+    "en": "Creation timed out. Check whether the resource exists before retrying.",
+    "zh-CN": "创建请求超时。重试前请先确认资源是否已创建。"
+  },
+  "resources.create_stopped_waiting": {
+    "en": "Stopped waiting. Check whether the resource exists before retrying.",
+    "zh-CN": "已停止等待。重试前请先确认资源是否已创建。"
+  },
   "resources.server_validation_passed_no_resource_was_saved": {
     "en": "Server validation passed. No resource was saved.",
     "zh-CN": "服务端验证通过，尚未保存资源。"

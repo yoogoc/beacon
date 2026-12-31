@@ -1625,7 +1625,9 @@ impl ClusterView {
             return;
         }
         if let Some(creation) = &self.creation {
-            if !creation.read(cx).is_running() {
+            if creation.read(cx).is_running() {
+                creation.update(cx, |view, cx| view.stop_waiting(cx));
+            } else {
                 self.creation = None;
                 cx.notify();
             }

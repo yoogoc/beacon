@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
-    sync::{broadcast, watch},
+    sync::{broadcast, oneshot, watch},
 };
 
 /// A deterministic pause between list pages; no sleeps or real cluster needed.
@@ -27,7 +27,12 @@ impl ListGate {
         let _ = open.wait_for(|open| *open).await;
     }
 }
-type ListGates = Arc<Mutex<std::collections::HashMap<String, Arc<ListGate>>>>;
+
+#[derive(Default)]
+struct ResponseGates {
+    lists: std::collections::HashMap<String, Arc<ListGate>>,
+    next_create: Option<oneshot::Receiver<()>>,
+}
 
 pub struct Fixture {
     pub url: String,
@@ -37,7 +42,7 @@ pub struct Fixture {
     denied: Arc<Mutex<std::collections::HashSet<String>>>,
     rules: Arc<Mutex<Value>>,
     patch_error: Arc<Mutex<Option<Value>>>,
-    list_gates: ListGates,
+    gates: Arc<Mutex<ResponseGates>>,
     events: broadcast::Sender<Value>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -64,8 +69,8 @@ impl Fixture {
         let granted_rules = rules.clone();
         let patch_error = Arc::new(Mutex::new(None));
         let mutation_error = patch_error.clone();
-        let list_gates = ListGates::default();
-        let paging = list_gates.clone();
+        let gates = Arc::new(Mutex::new(ResponseGates::default()));
+        let response_gates = gates.clone();
         let recorded = requests.clone();
         let changes = events.clone();
         let task = tokio::spawn(async move {
@@ -75,8 +80,8 @@ impl Fixture {
                     accepted = listener.accept() => {
                         let Ok((stream,_)) = accepted else { break; };
                         let store = store.clone(); let recorded = recorded.clone(); let changes = changes.clone(); let exec_policy = exec_policy.clone(); let denied_resources = denied_resources.clone(); let granted_rules = granted_rules.clone(); let mutation_error = mutation_error.clone();
-                        let paging = paging.clone();
-                        connections.spawn(async move { serve(stream,store,recorded,changes,exec_policy,denied_resources,granted_rules,mutation_error,paging).await; });
+                        let gates = response_gates.clone();
+                        connections.spawn(async move { serve(stream,store,recorded,changes,exec_policy,denied_resources,granted_rules,mutation_error,gates).await; });
                     }
                     _ = connections.join_next(), if !connections.is_empty() => {}
                 }
@@ -90,7 +95,7 @@ impl Fixture {
             denied,
             rules,
             patch_error,
-            list_gates,
+            gates,
             events,
             task,
         }
@@ -118,11 +123,18 @@ impl Fixture {
             open: watch::channel(false).0,
             waiting: std::sync::atomic::AtomicBool::new(false),
         });
-        self.list_gates
+        self.gates
             .lock()
             .unwrap()
+            .lists
             .insert(resource.to_owned(), gate.clone());
         gate
+    }
+    /// Hold the next successful create response, even if the write already took effect.
+    pub fn hold_next_create_response(&self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        self.gates.lock().unwrap().next_create = Some(wait);
+        release
     }
     pub fn put(&self, object: Value) {
         let mut objects = self.objects.lock().unwrap();
@@ -242,7 +254,7 @@ async fn serve(
     denied: Arc<Mutex<std::collections::HashSet<String>>>,
     rules: Arc<Mutex<Value>>,
     patch_error: Arc<Mutex<Option<Value>>>,
-    list_gates: ListGates,
+    gates: Arc<Mutex<ResponseGates>>,
 ) {
     let mut header = Vec::new();
     while !header.ends_with(b"\r\n\r\n") {
@@ -709,6 +721,10 @@ async fn serve(
             objects.lock().unwrap().push(created.clone());
             let _ = events.send(json!({"type":"ADDED","object":created.clone()}));
         }
+        let gate = gates.lock().unwrap().next_create.take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
+        }
         response(
             &mut stream,
             "201 Created",
@@ -719,7 +735,7 @@ async fn serve(
         return;
     }
     let Some(name) = name else {
-        let gate = list_gates.lock().unwrap().get(resource).cloned();
+        let gate = gates.lock().unwrap().lists.get(resource).cloned();
         if let Some(gate) = gate {
             let offset = query
                 .get("continue")
