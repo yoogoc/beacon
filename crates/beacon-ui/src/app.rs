@@ -1610,8 +1610,7 @@ impl BeaconApp {
                         .find(|(_, entry)| entry.bounds.get().contains(&position))
                 })
         }?;
-        // A unified strip is above the pane, while a split pane owns its
-        // strip. Hit-test the actual viewport in either layout.
+        // The top row uses the window title bar. Lower panes own their strips.
         if let Some((&pane, bar)) = entry
             .tab_bars
             .borrow()
@@ -1978,7 +1977,11 @@ impl Render for BeaconApp {
         let id = cx.entity_id();
         if let Some(entry) = cx.global::<WorkspaceWindows>().windows.get(&id) {
             entry.bounds.set(window.bounds());
-            entry.panes.borrow_mut().clear();
+            // The title bar uses the previous frame's measured pane widths.
+            entry
+                .panes
+                .borrow_mut()
+                .retain(|pane, _| self.layout.pane(*pane).is_some());
             entry.tab_bars.borrow_mut().clear();
             entry.tabs.borrow_mut().clear();
         }
@@ -2064,19 +2067,7 @@ impl Render for BeaconApp {
                     cluster.update(cx, |cluster, cx| cluster.close_detail(window, cx));
                 }
             }))
-            .child(
-                v_flex()
-                    .size_full()
-                    .child(self.render_title_bar(window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.render_workspace(cx)),
-                    )
-                    .child(self.render_status_bar(cx)),
-            )
+            .child(self.render_workspace(window, cx))
             .when(self.palette_open, |this| {
                 // Deferred so it paints over the table rather than under it.
                 this.child(deferred(self.render_palette(cx)))

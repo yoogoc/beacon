@@ -163,7 +163,12 @@ mod tests {
             })
         });
         support::render_until(cx, window, |w| w.try_find("open-local-terminal").is_some());
-        cx.update_window(window, |_, w, cx| w.click("open-local-terminal", cx))
+        let search_top = cx
+            .update_window(window, |_, w, cx| {
+                let top = w.find("resource-search").bounds().top();
+                w.click("open-local-terminal", cx);
+                top
+            })
             .unwrap();
         support::render_until(cx, window, |w| w.try_find("terminal-grid").is_some());
         let (first, id) = app.read_with(cx, |app, cx| {
@@ -180,6 +185,15 @@ mod tests {
         support::settle(cx, |_| root.read_dir().is_ok_and(|d| d.count() == 1));
         cx.update_window(window, |_, w, cx| {
             assert!(first.focus_handle(cx).is_focused(w));
+            let top = w.find(("tab-strip", 0usize)).bounds();
+            assert_eq!(top.top(), px(0.));
+            assert_eq!(top.bottom(), w.find("workspace-title").bounds().bottom());
+            assert_eq!(w.find_all(("tab-strip", 0usize)).len(), 1);
+            assert_eq!(
+                w.find(("tab-strip", 1usize)).bounds().top(),
+                w.find(("workspace-pane", 1usize)).bounds().top()
+            );
+            assert_eq!(w.find("resource-search").bounds().top(), search_top);
             app.update(cx, |app, cx| {
                 app.activate(0, w, cx);
                 assert!(!first.focus_handle(cx).is_focused(w));

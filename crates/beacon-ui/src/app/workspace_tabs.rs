@@ -9,8 +9,9 @@ const CONTENT_MIN_WIDTH: Pixels = px(280.);
 const TAB_HEIGHT: Pixels = px(32.);
 
 impl BeaconApp {
-    pub(super) fn render_title_bar(
+    fn render_title_bar(
         &self,
+        panes: &[&Pane],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -75,6 +76,44 @@ impl BeaconApp {
                         cx.notify();
                     })),
             );
+        // Use the pane widths after flex layout, including any nested splits.
+        // With the sidebar hidden the caption still occupies part of the first pane.
+        let widths: Option<Vec<_>> = {
+            let bounds = cx.global::<WorkspaceWindows>().windows[&cx.entity_id()]
+                .panes
+                .borrow();
+            panes
+                .iter()
+                .map(|pane| bounds.get(&pane.id).map(|b| b.size.width))
+                .collect()
+        };
+        let strips = panes
+            .iter()
+            .enumerate()
+            .map(|(index, pane)| {
+                let inset = if self.sidebar_collapsed && index == 0 {
+                    width
+                } else {
+                    px(0.)
+                };
+                h_flex()
+                    .h_full()
+                    .flex_1()
+                    .min_w(px(96.))
+                    .overflow_hidden()
+                    .when(index + 1 < panes.len(), |strip| {
+                        strip
+                            .border_r_1()
+                            .border_color(cx.theme().title_bar_border)
+                            .when_some(widths.as_ref(), |strip, widths| {
+                                strip
+                                    .flex_grow_0()
+                                    .flex_basis((widths[index] - inset).max(px(96.)))
+                            })
+                    })
+                    .child(self.render_tabs(pane, cx))
+            })
+            .collect::<Vec<_>>();
         TitleBar::new()
             .h(WORKSPACE_BAR_HEIGHT)
             .pl_0()
@@ -91,13 +130,7 @@ impl BeaconApp {
                     .size_full()
                     .justify_between()
                     .child(leading)
-                    .when_some(
-                        match &self.layout.root {
-                            Node::Pane(pane) => Some(pane),
-                            Node::Split { .. } => None,
-                        },
-                        |row, pane| row.child(self.render_tabs(pane, cx)),
-                    )
+                    .children(strips)
                     .when(cfg!(windows), |row| {
                         row.child(
                             div()
@@ -110,31 +143,53 @@ impl BeaconApp {
             )
     }
 
-    pub(super) fn render_workspace(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_workspace(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let root = self.layout.root.clone();
-        let content = self.render_node(&root, cx);
-        if self.sidebar_collapsed {
-            return content;
-        }
-        h_resizable("sidebar-split")
-            .with_state(&self.sidebar_split)
-            .child(
-                resizable_panel()
-                    .size(SIDEBAR_WIDTH)
-                    .size_range(SIDEBAR_RANGE)
-                    .child(self.render_sidebar(cx)),
-            )
-            .child(
-                resizable_panel()
-                    .size_range(CONTENT_MIN_WIDTH..px(10000.))
-                    .child(content),
-            )
-            .into_any_element()
+        let mut title_panes = Vec::new();
+        let content = self.render_node(&root, Some(&mut title_panes), cx);
+        let content = if self.sidebar_collapsed {
+            content
+        } else {
+            h_resizable("sidebar-split")
+                .with_state(&self.sidebar_split)
+                .child(
+                    resizable_panel()
+                        .size(SIDEBAR_WIDTH)
+                        .size_range(SIDEBAR_RANGE)
+                        .child(self.render_sidebar(cx)),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(CONTENT_MIN_WIDTH..px(10000.))
+                        .child(content),
+                )
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(self.render_title_bar(&title_panes, window, cx))
+            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+            .child(self.render_status_bar(cx))
     }
 
-    fn render_node(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node<'a>(
+        &mut self,
+        node: &'a Node,
+        mut title_panes: Option<&mut Vec<&'a Pane>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
-            Node::Pane(pane) => self.render_pane(pane, cx),
+            Node::Pane(pane) => {
+                let in_title = title_panes.is_some();
+                if let Some(panes) = title_panes {
+                    panes.push(pane);
+                }
+                self.render_pane(pane, in_title, cx)
+            }
             Node::Split {
                 id,
                 horizontal,
@@ -154,8 +209,10 @@ impl BeaconApp {
                         .map(|(_, height)| *height),
                     _ => None,
                 };
-                let first = self.render_node(first, cx);
-                let second = self.render_node(second, cx);
+                // Only children touching the window's top edge share its title bar.
+                let first = self.render_node(first, title_panes.as_deref_mut(), cx);
+                let second =
+                    self.render_node(second, if *horizontal { title_panes } else { None }, cx);
                 let min = if *horizontal { px(220.) } else { px(140.) };
                 let group = if *horizontal {
                     h_resizable(("workspace-split", *id as usize))
@@ -176,7 +233,7 @@ impl BeaconApp {
         }
     }
 
-    fn render_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane(&self, pane: &Pane, in_title: bool, cx: &mut Context<Self>) -> AnyElement {
         let pane_id = pane.id;
         let workspace_id = cx.entity_id();
         let drop = cx
@@ -196,13 +253,16 @@ impl BeaconApp {
             )
             .on_prepaint(move |bounds, window, cx| {
                 if let Some(entry) = cx.global::<WorkspaceWindows>().windows.get(&workspace_id) {
-                    entry.panes.borrow_mut().insert(
+                    let previous = entry.panes.borrow_mut().insert(
                         pane_id,
                         Bounds::new(window.bounds().origin + bounds.origin, bounds.size),
                     );
+                    if in_title && previous.is_none_or(|p| p.size.width != bounds.size.width) {
+                        cx.notify(workspace_id);
+                    }
                 }
             })
-            .when(matches!(self.layout.root, Node::Split { .. }), |body| {
+            .when(!in_title, |body| {
                 body.child(
                     div()
                         .w_full()

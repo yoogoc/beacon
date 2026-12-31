@@ -318,7 +318,7 @@ fn unified_tabs_follow_the_sidebar_and_keep_controls_separate_from_the_caption()
 }
 
 #[::core::prelude::v1::test]
-fn dragging_tabs_reorders_the_caption_and_split_panes_keep_their_own_strips() {
+fn dragging_tabs_reorders_the_caption_and_side_by_side_strips_follow_the_divider() {
     let cx = &mut support::context();
     let directory = tempfile::tempdir().unwrap();
     support::workspace(cx, directory.path());
@@ -352,12 +352,14 @@ fn dragging_tabs_reorders_the_caption_and_split_panes_keep_their_own_strips() {
             app.sync_layout(window, cx);
         });
         window.render_frame(cx);
+        window.render_frame(cx);
         for id in [0usize, 1] {
             let strip = window.find(("tab-strip", id)).bounds();
             let tab = window.find(("resource-tab", id)).bounds();
+            assert_eq!(strip.top(), px(0.));
             assert_eq!(
-                strip.top(),
-                window.find(("workspace-pane", id)).bounds().top()
+                strip.bottom(),
+                window.find("workspace-title").bounds().bottom()
             );
             assert!(strip.contains(&tab.center()));
             let drop =
@@ -367,9 +369,76 @@ fn dragging_tabs_reorders_the_caption_and_split_panes_keep_their_own_strips() {
             assert_eq!(drop.before, Some(id as u64));
             assert_eq!(drop.split, None);
         }
+        let split = app.read(cx).pane_splits.values().next().unwrap().clone();
+        split.update(cx, |state, cx| state.resize_panel(0, px(390.), window, cx));
+        for collapsed in [false, true, false] {
+            if app.read(cx).sidebar_collapsed != collapsed {
+                window.click("toggle-sidebar", cx);
+            }
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let right = window.find(("workspace-pane", 1usize)).bounds();
+            let strip = window.find(("tab-strip", 1usize)).bounds();
+            assert!(
+                (strip.left() - right.left() - px(8.)).abs() <= px(1.),
+                "right pane {right:?}, strip {strip:?}"
+            );
+        }
         window.click("close-tab-1", cx);
         window.render_frame(cx);
         assert_eq!(window.find(("tab-strip", 0usize)).bounds().top(), px(0.));
+    })
+    .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn stacked_and_nested_panes_only_show_the_top_rows_tabs_in_the_caption() {
+    let cx = &mut support::context();
+    let directory = tempfile::tempdir().unwrap();
+    support::workspace(cx, directory.path());
+    let (window, app) = cx.open_test_window(|cx| {
+        gpui_kit::open_window(
+            crate::window_state::workspace_window_options(),
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut app = BeaconApp::new(window, cx);
+                    app.tabs = vec![tab(0, "Pod"), tab(1, "Service"), tab(2, "Job")];
+                    app.layout.insert(0, 0, None);
+                    app.layout.split(0, 1, Direction::Down);
+                    app.layout.split(1, 2, Direction::Right);
+                    app.sync_layout(window, cx);
+                    app
+                })
+            },
+        )
+    });
+    cx.simulate_window_resize(window, size(px(1280.), px(830.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let top = window.find(("tab-strip", 0usize)).bounds();
+        assert_eq!(top.top(), px(0.));
+        assert_eq!(
+            top.bottom(),
+            window.find("workspace-title").bounds().bottom()
+        );
+        for id in [0usize, 1, 3] {
+            assert_eq!(window.find_all(("tab-strip", id)).len(), 1);
+        }
+        for id in [1usize, 3] {
+            let pane = window.find(("workspace-pane", id)).bounds();
+            assert_eq!(window.find(("tab-strip", id)).bounds().top(), pane.top());
+        }
+        window.click(("resource-tab", 0usize), cx);
+        assert_eq!(app.read(cx).layout.focused, 0);
+        window.click("close-tab-0", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        for id in [1usize, 3] {
+            assert_eq!(window.find_all(("tab-strip", id)).len(), 1);
+            assert_eq!(window.find(("tab-strip", id)).bounds().top(), px(0.));
+        }
     })
     .unwrap();
 }
